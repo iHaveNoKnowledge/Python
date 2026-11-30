@@ -374,6 +374,18 @@ class ProductManager:
     # ══════════════════════════════════════════════════════════════════════════
     # [!]  VERIFY ITEM PRICE  — เช็คราคาขายบน POS vs input data
     # ══════════════════════════════════════════════════════════════════════════
+    @staticmethod
+    def _read_text(el) -> str:
+        """
+        อ่านข้อความของ element
+        ใช้ .text ก่อน (เหมือนเดิม) ถ้าว่าง (เช่น element ถูกซ่อนด้วย ng-hide ตอนอยู่หน้า Payment)
+        จึง fallback ไปอ่าน textContent ซึ่งไม่ขึ้นกับการแสดงผล
+        """
+        text = (el.text or "").strip()
+        if not text:
+            text = (el.get_attribute("textContent") or "").strip()
+        return text
+
     def verify_item_price(self) -> dict[str, dict]:
         """
         เปรียบเทียบราคาขายบน POS กับ input data
@@ -395,9 +407,9 @@ class ProductManager:
         #       list(zip(sku_elements, price_elements, qty_elements)))
         for sku_el, price_el, qty_el in zip(sku_elements, price_elements, qty_elements):
             try:
-                sku_text = sku_el.text.strip()
-                qty_text = float(qty_el.text.strip())
-                price_text = price_el.text.strip()
+                sku_text = self._read_text(sku_el)
+                qty_text = float(self._read_text(qty_el))
+                price_text = self._read_text(price_el)
 
                 # ลบ comma และ symbol ก่อน parse  เช่น "1,500.00" → 1500.0
                 before_decimal = price_text.split('.')[0]

@@ -92,6 +92,14 @@
 
 ## 📦 3. ประวัติการแก้ไขแต่ละเวอร์ชัน (Changelog)
 
+### [ver5.x.x] - 2026-11-30 (verify_item_price อ่านราคาจาก textContent เมื่อ .text ว่าง)
+- [X] **[Price mismatch จากหน้า Payment: `pos_prices` ว่าง ทำให้ราคาเป็น NOT_FOUND]**:
+  - **เหตุผล**: `check_and_prompt_price_mismatch` เรียก `verify_item_price` ตอนอยู่หน้า Payment ซึ่งแถวสินค้าถูกซ่อน (ng-hide) ทำให้ `.text` ของ element ราคาเป็น `''` ทุกแถว เกิด `could not convert string to float: ''` แล้ว `pos_prices = {}` (ขณะที่ `verify_item_qty` อ่าน qty ได้เพราะใช้ `textContent` อยู่แล้ว)
+  - **แก้** (`functions/product_manager.py`): เพิ่ม `_read_text(el)` อ่าน `.text` ก่อน ถ้าว่างจึง fallback เป็น `textContent`; ใช้กับ SKU, qty, ราคาใน `verify_item_price` — ถ้า `.text` อ่านได้ผลลัพธ์เหมือนเดิมทุกประการ, XPath และการคำนวณราคา/หารด้วย qty ไม่เปลี่ยน
+  - **เทสต์**: `tests/test_verify_item_price_hidden_text.py` (4 เคส: ซ่อนแล้วอ่านจาก textContent, `.text` อ่านได้ไม่เปลี่ยน, qty หารราคาถูก, ว่างทั้งคู่ยังเป็น NOT_FOUND); `test_final_page_validator` (24) และ `test_price_mismatch_summary` (6) ผ่าน
+  - **ข้อจำกัด**: ยังไม่ได้ยืนยันกับ DOM จริงของหน้า Payment; fallback ใช้ textContent ซึ่งอาจรวมข้อความที่ซ่อนอยู่ใน element ราคา ต้องตรวจบนเครื่องจริงก่อนปิดงาน
+  - **หมายเหตุ**: รันเทสต์ที่พิมพ์ภาษาไทยบน Windows ต้องตั้ง `PYTHONUTF8=1` ไม่เช่นนั้น stdout เป็น cp1252 แล้วเทสต์ล้มด้วย `UnicodeEncodeError` (ไม่เกี่ยวกับโค้ด)
+
 ### [ver5.x.x] - 2026-11-24 (Accel Processed_Logs viewer, .bak-safe Accel writes)
 - [X] **[Accel: หน้าต่างดู Processed_Logs (อ่านอย่างเดียว)]**:
   - **เหตุผล**: ดูผลการออกบิล (bill_no, price, sn, tracking) โดยไม่ต้องเปิด xlsx ด้วย Excel/LibreOffice ซึ่งเสี่ยงให้ไฟล์เสียและเปิดช้า
