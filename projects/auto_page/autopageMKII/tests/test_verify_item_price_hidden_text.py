@@ -102,6 +102,20 @@ class TestVerifyItemPriceHiddenText(unittest.TestCase):
 
         self.assertEqual(result["MS4-000945"]["actual"], 11200.0)
 
+    def test_satang_is_kept(self):
+        """ราคามีสตางค์ (1,234.50) ต้องไม่ถูกตัดทิ้งเหลือ 1234"""
+        driver = FakeDriver(
+            skus=[FakeEl("MS4-000945")],
+            prices=[FakeEl("1,234.50")],
+            qtys=[FakeEl("1")],
+        )
+        pm = _make_pm(driver, expected_price=1234.5)
+        pm.app.items = [{"SKU": "MS4-000945", "ราคา": "1234.5", "จำนวน": "1"}]
+        result = pm.verify_item_price()
+
+        self.assertEqual(result["MS4-000945"]["actual"], 1234.5)
+        self.assertTrue(result["MS4-000945"]["ok"])
+
     def test_both_empty_still_not_found(self):
         """ทั้ง .text และ textContent ว่าง -> ยังคง NOT_FOUND ไม่ crash"""
         driver = FakeDriver(

@@ -92,6 +92,14 @@
 
 ## 📦 3. ประวัติการแก้ไขแต่ละเวอร์ชัน (Changelog)
 
+### [ver5.x.x] - 2026-11-30 (must-fix จาก review PR #1: ราคาสตางค์, ยอด POS ไม่รู้, .bak, dialog บนเธรด UI)
+- [X] **[verify_item_price ตัดสตางค์ทิ้ง]**: `split('.')[0]` ทำให้ "1,234.50" เป็น 1234 แก้เป็นคงทศนิยม (`functions/product_manager.py`) เทสต์: `test_satang_is_kept`
+- [X] **[ยอด POS คำนวณไม่ได้ เดิมแจ้งเตือนจากเธรดบอทแล้วให้ผ่าน]**: `check_and_prompt_price_mismatch` ส่งเคสนี้เข้า `prompt_price_mismatch_dialog` ที่รันบนเธรด UI และรอผู้ใช้ตอบ dialog มี `pos_unknown` เพื่อแสดงว่า "คำนวณไม่ได้" แทนตัวเลข (`functions/pos/payment_handler.py`) เทสต์: `test_unknown_pos_total_and_no_sku_opens_dialog_not_messagebox`
+- [X] **[.bak ถูกทับด้วยไฟล์เสีย]**: `_commit_with_backup` สำรองเฉพาะเมื่อไฟล์จริงเป็น xlsx ที่สมบูรณ์ (`functions/accel_mode.py`) เทสต์: `test_commit_does_not_overwrite_good_bak_with_corrupt_live_file`
+- [X] **[restore ตอนอ่านทับไฟล์ที่กำลังถูกเขียน]**: การอ่านจะคืนค่าจาก .bak เฉพาะเมื่อไฟล์เสียและไม่ถูกแก้ไขมาอย่างน้อย 5 วินาที (`restore_accel_backup_if_corrupt(min_age_s=5.0)`) การบันทึกและ default ไม่เปลี่ยน เทสต์: `test_restore_skipped_for_fresh_corrupt_file_when_min_age_set`, `test_restore_old_corrupt_file_when_min_age_set`
+- [X] **[ลบ dead ternary `diff_sign`]**: ค่า diff ถูกส่งไปข้อความตรงๆ อยู่แล้ว
+- **ยังไม่ได้ทำ**: ย้อน googletrans/httpcore กลับ (`autopage_MKII_ver5.x.x.py`) ยังไม่ผ่าน jev gate (0.69) รอยืนยันก่อน; ยืนยันพฤติกรรม SMCO ที่ onblur ปรับค่า target กับหน้าจริงก่อนจัดการ `change_disagrees`
+
 ### [ver5.x.x] - 2026-11-30 (verify_item_price อ่านราคาจาก textContent เมื่อ .text ว่าง)
 - [X] **[Price mismatch จากหน้า Payment: `pos_prices` ว่าง ทำให้ราคาเป็น NOT_FOUND]**:
   - **เหตุผล**: `check_and_prompt_price_mismatch` เรียก `verify_item_price` ตอนอยู่หน้า Payment ซึ่งแถวสินค้าถูกซ่อน (ng-hide) ทำให้ `.text` ของ element ราคาเป็น `''` ทุกแถว เกิด `could not convert string to float: ''` แล้ว `pos_prices = {}` (ขณะที่ `verify_item_qty` อ่าน qty ได้เพราะใช้ `textContent` อยู่แล้ว)

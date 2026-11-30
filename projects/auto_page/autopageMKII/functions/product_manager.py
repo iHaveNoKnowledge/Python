@@ -411,9 +411,8 @@ class ProductManager:
                 qty_text = float(self._read_text(qty_el))
                 price_text = self._read_text(price_el)
 
-                # ลบ comma และ symbol ก่อน parse  เช่น "1,500.00" → 1500.0
-                before_decimal = price_text.split('.')[0]
-                price_val = float(re.sub(r'[^0-9]', '', before_decimal))
+                # ลบ comma และ symbol แต่คงทศนิยม (สตางค์) เช่น "1,500.50" → 1500.5
+                price_val = float(re.sub(r'[^0-9.]', '', price_text))
                 price_val = price_val / qty_text if qty_text != 0 else 1.0  # ป้องกันหารด้วยศูนย์
                 pos_prices[sku_text] = float(price_val)
             except Exception as e:

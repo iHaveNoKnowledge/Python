@@ -91,6 +91,37 @@ class BackupRestoreTest(unittest.TestCase):
             f.write(b"also broken")
         self.assertFalse(am.restore_accel_backup_if_corrupt(self.path))
 
+    def test_restore_skipped_for_fresh_corrupt_file_when_min_age_set(self):
+        """ไฟล์เสียที่เพิ่งถูกแก้ไข (อาจกำลังถูกเขียนอยู่) ต้องไม่ถูกทับจาก .bak ตอนอ่าน"""
+        _write_xlsx(self.bak, "BACKUP")
+        with open(self.path, "wb") as f:
+            f.write(b"being written")
+        self.assertFalse(am.restore_accel_backup_if_corrupt(self.path, min_age_s=5.0))
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), b"being written")
+
+    def test_restore_old_corrupt_file_when_min_age_set(self):
+        """ไฟล์เสียที่ไม่ถูกแก้ไขมานาน (เช่น ค้างจากการปิดโปรแกรมกลางคัน) ยังต้องคืนค่าได้"""
+        _write_xlsx(self.bak, "BACKUP")
+        with open(self.path, "wb") as f:
+            f.write(b"truncated")
+        old = os.path.getmtime(self.path) - 60
+        os.utime(self.path, (old, old))
+        self.assertTrue(am.restore_accel_backup_if_corrupt(self.path, min_age_s=5.0))
+        self.assertEqual(_read_marker(self.path), "BACKUP")
+
+    def test_commit_does_not_overwrite_good_bak_with_corrupt_live_file(self):
+        """ไฟล์จริงเสียอยู่แล้ว -> .bak ที่ดีต้องยังอยู่ ไม่ถูกทับด้วยไฟล์เสีย"""
+        from unittest.mock import MagicMock
+        _write_xlsx(self.bak, "BACKUP")
+        with open(self.path, "wb") as f:
+            f.write(b"already broken")
+        tmp = os.path.join(self.tmpdir, "new_tmp.xlsx")
+        _write_xlsx(tmp, "NEW")
+        AccelMode(MagicMock())._commit_with_backup(tmp, self.path)
+        self.assertEqual(_read_marker(self.bak), "BACKUP")
+        self.assertEqual(_read_marker(self.path), "NEW")
+
     def test_no_restore_when_main_file_absent(self):
         _write_xlsx(self.bak, "BACKUP")
         self.assertFalse(am.restore_accel_backup_if_corrupt(self.path))

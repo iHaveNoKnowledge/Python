@@ -286,6 +286,7 @@ class TestFinalPageValidator(unittest.TestCase):
             target_price=1250.0,
             pos_price=1150.0,
             diff=100.0,
+            pos_unknown=False,
         )
         self.handler.return_to_first_page.assert_called_once()
         self.assertIsNone(self.handler.last_page)
@@ -305,6 +306,7 @@ class TestFinalPageValidator(unittest.TestCase):
             target_price=1250.0,
             pos_price=1300.0,
             diff=-50.0,
+            pos_unknown=False,
         )
         self.handler.return_to_first_page.assert_not_called()
 
@@ -494,13 +496,25 @@ class TestPosTotalDecision(unittest.TestCase):
         kw = handler.prompt_price_mismatch_dialog.call_args[1]
         self.assertEqual(kw["pos_price"], 10790.0)
 
-    def test_unknown_pos_total_and_no_sku_warns(self):
+    def test_unknown_pos_total_and_no_sku_opens_dialog_not_messagebox(self):
+        """ยอด POS คำนวณไม่ได้ -> ไม่เรียก messagebox จากเธรดบอท แต่ส่งเข้า dialog (เธรด UI) และไม่ถือว่าตรง"""
         handler = self._handler()
         handler.bot.ProductManager.verify_item_price.return_value = None
         handler._get_remaining_balance = MagicMock(return_value=0.0)
         res, warn = self._run(handler, 10740.0)
+        warn.assert_not_called()
+        handler.prompt_price_mismatch_dialog.assert_called_once()
+        kw = handler.prompt_price_mismatch_dialog.call_args[1]
+        self.assertTrue(kw["pos_unknown"])
+        self.assertIsNone(kw["pos_price"])
+        self.assertFalse(res)  # operator chose to stay (dialog mocked to False)
+
+    def test_known_pos_total_passes_pos_unknown_false(self):
+        handler = self._handler()
+        handler.bot.ProductManager.verify_item_price.return_value = _pos_rows(10740.0)
+        handler._get_remaining_balance = MagicMock(return_value=0.0)
+        res, warn = self._run(handler, 10740.0)
         self.assertFalse(res)
-        warn.assert_called_once()
         handler.prompt_price_mismatch_dialog.assert_not_called()
 
     def test_unknown_pos_total_with_sku_mismatch_still_opens_dialog(self):

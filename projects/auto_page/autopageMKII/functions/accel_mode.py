@@ -133,10 +133,17 @@ def accel_backup_path(path: str) -> str:
     return path + ".bak"
 
 
-def restore_accel_backup_if_corrupt(path: str) -> bool:
+def restore_accel_backup_if_corrupt(path: str, min_age_s: float = 0.0) -> bool:
     """ถ้าไฟล์ Accel เสีย (เช่น copy ค้างกลางทางตอนโปรแกรมถูกปิด) และมี .bak ที่สมบูรณ์
-    ให้คืนค่าจาก .bak คืน True เมื่อมีการคืนค่า"""
+    ให้คืนค่าจาก .bak คืน True เมื่อมีการคืนค่า
+
+    min_age_s: ต้องไม่มีการแก้ไขไฟล์มานานอย่างน้อยเท่านี้ (วินาที) จึงจะคืนค่า
+    ใช้กันกรณีไฟล์กำลังถูกโปรแกรมอื่นเขียนอยู่ (ไม่ใช่ไฟล์เสียจากการปิดโปรแกรมกลางคัน)
+    """
     if not path or not os.path.exists(path) or is_valid_xlsx(path):
+        return False
+    if min_age_s and (time.time() - os.path.getmtime(path)) < min_age_s:
+        logger.warning(f"ไฟล์ Accel ยังไม่สมบูรณ์และเพิ่งถูกแก้ไข (อาจกำลังเขียนอยู่) ข้ามการคืนค่า: {path}")
         return False
     backup = accel_backup_path(path)
     if not is_valid_xlsx(backup):
@@ -213,7 +220,7 @@ class AccelMode:
     def _read_accel_file_to_state(self, accel_file_dir):
         self.accel_file_dir = accel_file_dir
         try:
-            restore_accel_backup_if_corrupt(accel_file_dir)
+            restore_accel_backup_if_corrupt(accel_file_dir, min_age_s=5.0)
         except Exception as e:
             logger.warning(f"คืนค่าไฟล์ Accel จาก .bak ไม่สำเร็จ: {e}")
         self.main_sheet_name = self._get_main_sheet_name(self.accel_file_dir)
@@ -1801,7 +1808,8 @@ class AccelMode:
         backup = accel_backup_path(path)
         # ข้ามการสำรองเมื่อปลายทางเป็นไฟล์ temp ภายในเอง (เช่น _apply_excel_formatting บนไฟล์ชั่วคราว)
         is_temp_target = os.path.basename(path).startswith(".~accel_")
-        if os.path.exists(path) and not is_temp_target:
+        # ไฟล์เดิมต้องสมบูรณ์เท่านั้นจึงจะทับ .bak ได้ มิฉะนั้น .bak ที่ดีตัวสุดท้ายจะหาย
+        if os.path.exists(path) and not is_temp_target and is_valid_xlsx(path):
             shutil.copy2(path, backup)
         self._commit_temp_file(tmp_path, path)
         if not is_valid_xlsx(path):
