@@ -13,9 +13,13 @@
 - **Price mismatch (ราคาไม่ตรง)** — POS total ≠ target ผู้ใช้ต้องตัดสินใจผ่าน dialog
 - **SKU mismatch (สินค้าไม่ตรง)** — จำนวนสินค้าหรือค่าขนส่งบน POS ไม่ตรงกับ order (`verify_item_qty`)
 - **POS total unknown (ยอด POS คำนวณไม่ได้)** — อ่านราคาบรรทัดไม่ได้ ถือว่าไม่รู้ยอด ไม่ใช่ว่าตรง ต้องให้ผู้ใช้ตัดสิน
-- **Last Discount Amt (ส่วนลดท้ายบิล, `nonSubsidize`)** — ช่องส่วนลดที่ใส่หลังราคาสินค้า ใช้กับ seller voucher บางประเภท ดู ADR-0005
+- **Last Discount Amt (ส่วนลดท้ายบิล, `nonSubsidize`)** — ช่องส่วนลดบน SMCO ที่บอทไม่เคยกรอก ปัจจุบันไม่ได้ใช้กับ seller voucher
 - **checklast (`searchDate.checklast`)** — สถานะที่เปิด/ล็อกช่อง Last Discount ตั้งเป็น true เมื่อเคลียร์หน้าหรือไม่มีบรรทัดชำระเงิน และเป็น false เมื่อเพิ่ม payment type
-- **Seller voucher** — ส่วนลดจากผู้ขาย ใน marketplace data มาจากคอลัมน์เดียวกัน จึงยังแยกประเภทไม่ได้
+- **Seller voucher (`โค้ดส่วนลดชำระโดยผู้ขาย`)** — ยอดส่วนลดจากผู้ขายต่อ**ออเดอร์** ค่าอาจถูกเขียนซ้ำในทุกแถวของออเดอร์เดียวกัน ดู ADR-0006
+- **S.V.Notice** — checkbox บนแถบด้านบนของแอป เมื่อเปิดจะแสดง popup แจ้งยอด seller voucher ตอนค้นหาออเดอร์
+- **Expected (ราคาคาดหวัง)** — ราคาต่อชิ้นที่ควรได้หลังหัก seller voucher ที่จัดสรรให้ SKU แล้ว คำนวณใน `OrderFinancials.recalculate` ใช้จับคู่ CP และตรวจราคาบน POS
+- **Unallocated voucher (voucher ที่ยังไม่ได้จัดสรร)** — voucher ระดับออเดอร์ของออเดอร์หลาย SKU ที่ไม่รู้ว่าเป็นของ SKU ไหน ยังไม่หักเข้า SKU ใด แต่หักที่ยอดออกบิล ดู ADR-0006
+- **CP ที่หาไม่เจอ (missing CP)** — ไม่มี CP ใน `cp_data.xlsx` ที่ตรงกับราคาคาดหวัง ในโหมด auto ระบบหยุดออเดอร์และบันทึก pattern ให้ production ตามมาทำ ดู ADR-0006
 
 ## หน้าจอและการทำงาน
 

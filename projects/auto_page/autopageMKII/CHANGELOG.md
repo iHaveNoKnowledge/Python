@@ -92,6 +92,15 @@
 
 ## 📦 3. ประวัติการแก้ไขแต่ละเวอร์ชัน (Changelog)
 
+### [ver5.x.x] - 2026-12-01 (seller voucher ระดับออเดอร์: นับครั้งเดียว และไม่เดาว่าเป็นของ SKU ไหน)
+- [X] **[seller voucher ที่เขียนซ้ำทุกแถวถูกหักซ้ำ และออเดอร์หลาย SKU ถูกหักเข้า SKU สูงสุดโดยไม่มีหลักฐาน]**:
+  - **เหตุผล**: คอลัมน์ "โค้ดส่วนลดชำระโดยผู้ขาย" เป็นยอดต่อออเดอร์ที่เขียนซ้ำทุกแถว โค้ดอ่านเป็นยอดระดับแถวแล้วรวม ทำให้หัก 100 ทั้งที่ voucher คือ 50 (ตัวอย่าง 261130KJW8AS4F) และกรณีหลาย SKU หักเข้า SKU สูงสุดโดยไม่รู้ว่า voucher เป็นของ SKU ไหน
+  - **แก้** (`functions/pos/pricing_engine.py` ใน `OrderFinancials.recalculate`): ค่าที่ไม่ใช่ศูนย์เท่ากันทุกแถว (มากกว่า 1 แถว) นับเป็นยอดระดับออเดอร์ครั้งเดียว; SKU เดียวหักเข้า SKU นั้น; หลาย SKU ไม่หักเข้า SKU ใด (ยอดยังหักที่ `final_billing_price` และแจ้งผ่าน S.V.Notice)
+  - **เทสต์**: `tests/test_seller_voucher_order_level.py` (5 เคส); `tests/test_seller_voucher_pricing.py` แก้ `test_order_financials_order_level_seller_voucher_fallback` ให้ยืนยันพฤติกรรมใหม่ (ไม่หักเข้า SKU แพงสุด)
+  - **ผลเทสต์**: `test_seller_voucher_pricing` เหลือ 2 เคสที่ล้มอยู่ก่อนแล้ว (ตามรายการ pre-existing); `test_final_page_validator` และ `test_preselected_coupon_recommendation` ผ่าน
+  - **ข้อจำกัด**: ยังไม่ได้ทดสอบบน SMCO จริงกับออเดอร์หลาย SKU; `test_realtime_ambiguity_and_remark` ล้มจากการ import `functions` ไม่เกี่ยวกับการแก้นี้
+  - **เอกสาร**: ADR-0006 (แทนที่ ADR-0005) และ GLOSSARY
+
 ### [ver5.x.x] - 2026-12-01 (แปลชื่อลูกค้าด้วย translators/alibaba แทน deep-translator)
 - [X] **[แปลชื่อลูกค้าที่ deep-translator โดน rate limit และ googletrans 3.0.0/4.0.2 ใช้ไม่ได้]**:
   - **เหตุผล**: deep-translator ตอบ `TooManyRequests` ทุกคำขอ; googletrans 3.0.0 พังที่ detect; googletrans 4.0.2 คืนข้อความเดิมโดยไม่แปล (ดู issue #5)
