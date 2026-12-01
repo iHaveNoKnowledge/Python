@@ -13,7 +13,7 @@ pywin32==311
 pytz==2024.1
 pdfplumber==0.11.9
 pypdf==6.5.0
-deep-translator==1.11.4
+translators==6.0.4
 python-dotenv==1.2.2
 webdriver-manager==4.0.1
 rapidfuzz==3.14.6

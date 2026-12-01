@@ -92,6 +92,13 @@
 
 ## 📦 3. ประวัติการแก้ไขแต่ละเวอร์ชัน (Changelog)
 
+### [ver5.x.x] - 2026-12-01 (แปลชื่อลูกค้าด้วย translators/alibaba แทน deep-translator)
+- [X] **[แปลชื่อลูกค้าที่ deep-translator โดน rate limit และ googletrans 3.0.0/4.0.2 ใช้ไม่ได้]**:
+  - **เหตุผล**: deep-translator ตอบ `TooManyRequests` ทุกคำขอ; googletrans 3.0.0 พังที่ detect; googletrans 4.0.2 คืนข้อความเดิมโดยไม่แปล (ดู issue #5)
+  - **แก้**: logic ย้ายไป `functions/name_translator.py` (`translate_name`) ใช้ `translators` 6.0.4 backend `alibaba` (ไม่ต้องใช้ API key) เมธอด `MyApp.translator` เรียก `translate_name` คืนชื่อเดิมเมื่อแปลพังหรือผลว่าง `requirements.txt` เปลี่ยนจาก `deep-translator==1.11.4` เป็น `translators==6.0.4`
+  - **เทสต์**: `tests/test_name_translator.py` (6 เคส: ชื่อใช้ได้ไม่เรียกแปล, ชื่อต่างประเทศถูกแปล, error/ผลว่าง/None คืนชื่อเดิม)
+  - **ข้อจำกัด**: เป็น endpoint ฟรีที่ไม่เป็นทางการ อาจถูกบล็อก; ชื่อลูกค้าถูกส่งไปยังบริการของ Alibaba ต้องตรวจนโยบายข้อมูลก่อนใช้งานจริง; ทดสอบการแปลจริงกับ Alibaba แล้ว (ชื่อไทย "สมชาย ใจดี" → "Somchai Jaidee") แต่ยังไม่ได้ทดสอบในแอป GUI
+
 ### [ver5.x.x] - 2026-11-30 (must-fix จาก review PR #1: ราคาสตางค์, ยอด POS ไม่รู้, .bak, dialog บนเธรด UI)
 - [X] **[verify_item_price ตัดสตางค์ทิ้ง]**: `split('.')[0]` ทำให้ "1,234.50" เป็น 1234 แก้เป็นคงทศนิยม (`functions/product_manager.py`) เทสต์: `test_satang_is_kept`
 - [X] **[ยอด POS คำนวณไม่ได้ เดิมแจ้งเตือนจากเธรดบอทแล้วให้ผ่าน]**: `check_and_prompt_price_mismatch` ส่งเคสนี้เข้า `prompt_price_mismatch_dialog` ที่รันบนเธรด UI และรอผู้ใช้ตอบ dialog มี `pos_unknown` เพื่อแสดงว่า "คำนวณไม่ได้" แทนตัวเลข (`functions/pos/payment_handler.py`) เทสต์: `test_unknown_pos_total_and_no_sku_opens_dialog_not_messagebox`

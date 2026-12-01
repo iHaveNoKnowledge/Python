@@ -43,7 +43,7 @@ from functions.tracking_manager import TrackingManager
 from functions.utils.crypto import AccountManager
 from functions.utils.helpers import resource_path
 from functions.utils.report_manager import TestReportManager
-from deep_translator import GoogleTranslator
+from functions.name_translator import translate_name
 from loguru import logger
 from openpyxl import load_workbook
 try:
@@ -2925,21 +2925,8 @@ class MyApp:
         #! pattern = re.compile(r'^[a-zA-Z0-9ก-๙\s\W\_]+$')
         #! pattern = re.compile(r'^[a-zA-Z0-9ก-๙\s\W_!@#$%^&*()\-_=+/[\]{}|;:\'",<.>/?]+$') ต่างกันตรงที่มี "     กับไม่มี " ตอน testใน regex101 มันใส่ " แล้ววมันไม่ทำงาน ซึ่งพอลบออกมาก็ใช้งานได้ปกติ
 
-        # * สำหรับแก้ปัญหาข้อที่ 38 // pattern ใหม่
-        pattern = re.compile(
-            r'^[a-zA-Z0-9ก-๙\s\W_!@#$%^&*()\-_=+/[\]{}|;:\',<.>/?]+$')
-        is_usable = bool(re.match(pattern, text))
-        if is_usable:
-            return text
-        else:
-
-            try:
-                translated = GoogleTranslator(source='auto', target='en').translate(text)
-                print("Translated name", translated)
-                return translated
-            except:
-                print("google ก็แปลให้ไม่ได้เอาชื่อ", text, "ไปแทนนะ")
-                return text
+        # แปลผ่าน functions/name_translator.py (backend alibaba) คืนชื่อเดิมเมื่อแปลไม่ได้
+        return translate_name(text)
 
     def cus_tel_fixer(self, tel):
         if len(tel) == 10:
