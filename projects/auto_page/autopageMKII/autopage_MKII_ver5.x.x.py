@@ -3590,6 +3590,9 @@ class MyApp:
                 self.update_log(f"เวลาที่สั่ง: {self.cus_purchase_time.get()}")
                 self.update_log(f"ค่าขนส่ง: {self.f(self.cus_ship_cost.get())}")
                 self.update_log(f"ราคาที่ต้องยิงทั้งหมด+ค่าส่ง ก่อนหัก seller voucher: {self.f(self.financials.sum_price + self.financials.shipping_cost)}")
+                self.update_log(f"seller voucher (ระดับออเดอร์): {self.f(self.financials.seller_voucher)}")
+                for _sku, _exp in self.financials.item_expected_prices.items():
+                    self.update_log(f"expected SKU {_sku}: {self.f(_exp)}")
 
                 self.update_log(f" ")
                 self.update_log(f"-↓↓↓↓↓↓-หน้าสุดท้าย-↓↓↓↓↓↓-")
