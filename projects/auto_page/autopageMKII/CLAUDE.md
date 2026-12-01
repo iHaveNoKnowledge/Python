@@ -38,6 +38,15 @@ python -m unittest discover -s projects/auto_page/autopageMKII/tests -p "test_*.
 - Before reporting a change done, run the related test module(s) under `tests/` and confirm they pass (`.agents/rules/testing_verification_rule.md`). Add or update a test when behavior changes.
 - Log each fix in `CHANGELOG.md`: tick the backlog item `[x]`, and add the entry under section 3 with the date and `[ver5.x.x]` tag.
 - `cp_data.xlsx`, `tables/Accel_mode*.xlsx` and `Addresscleaner_TambonData.xlsx` are live business data. Do not write to them while testing; use copies or the mock fixtures under `tests/mock_smco/`.
+- Domain terms (Target, POS total, Receive, Change, checklast, Last Discount) are defined in the root `GLOSSARY.md`. Architecture decisions are in `docs/adr/`. Read them before changing the price-check logic.
+
+## SMCO page gotchas (not obvious from the code)
+
+- **Selenium `.text` is empty for hidden elements.** On the Payment page the POS rows are `ng-hide`, so `.text` returns `''`. Read with `get_attribute("textContent")` or `ProductManager._read_text()`. `verify_item_qty` already relies on this.
+- **Receive Amt is rewritten on blur.** `calPayment` (`ng-blur`) sets Receive to the POS total. The Change box is then 0 even when POS ≠ target, so Change is never proof that a price matches. See `docs/adr/0001`.
+- **`checklast` gates the Last Discount field.** `searchDate.checklast` is true after `clearScr`/`cancelPayment` and false once a payment type is added (`poscomponentV3.js`). The field is editable only before a payment type is chosen.
+- **Port 8989 is the production bot's Chrome.** Do not drive it from an agent session. Reading the SMCO page source there needed explicit user approval for that one purpose.
+- **Run Thai-output tests with `PYTHONUTF8=1`.** On Windows the default cp1252 stdout raises `UnicodeEncodeError` on Thai text, which looks like a code failure but is not.
 
 ## Architecture (big picture)
 
