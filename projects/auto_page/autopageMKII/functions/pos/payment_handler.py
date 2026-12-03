@@ -284,7 +284,8 @@ class POSPaymentHandler:
                                 self.driver.execute_script("arguments[0].click();", cn_flag_element)
                             except Exception as cn_err:
                                 print("Cannot toggle cnRefFlag:", cn_err)
-
+                                
+                        #! คือไร deplecated เพราะเป็น element ที่หาไม่เจอ
                         try:
                             self.driver.find_element(
                                 By.XPATH,
