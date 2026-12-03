@@ -17,7 +17,6 @@ from tkinter import filedialog, font, messagebox
 from typing import Any, Dict, Optional, Union
 
 import customtkinter as ctk
-import httpcore
 import pandas as pd
 import pdfplumber
 import pytz
@@ -32,6 +31,7 @@ from functions.accel_mode import AccelMode
 from functions.auto_add_product import AutoAddProduct
 from functions.BaseUrlFinder.BaseUrlFinder import BaseUrlFinder
 from functions.browser_manager import BrowserManager
+from functions.accel_viewer import open_accel_viewer_window
 from functions.cp_pattern_viewer import open_cp_pattern_window
 from functions.marketplace_scraper import MarketplaceScraper
 from functions.pos.customer_test_handler import CustomerModalTestHandler
@@ -43,7 +43,7 @@ from functions.tracking_manager import TrackingManager
 from functions.utils.crypto import AccountManager
 from functions.utils.helpers import resource_path
 from functions.utils.report_manager import TestReportManager
-from googletrans import Translator
+from functions.name_translator import translate_name
 from loguru import logger
 from openpyxl import load_workbook
 try:
@@ -321,12 +321,29 @@ directory_of_file = os.path.dirname(file_path)
 print("file located:", directory_of_file)
 load_dotenv()
 
-# * ปรับ https ให้ตัว translate
-setattr(httpcore, 'SyncHTTPTransport', 'AsyncHTTPProxy')
-
 # * splash screen
 if getattr(sys, 'frozen', False):
     import pyi_splash
+
+
+# ตัวจัดการ Ctrl+X/C/V/A แบบอิง keycode (ตำแหน่งปุ่มจริง)
+# เพื่อให้ใช้ได้ทุกภาษาคีย์บอร์ด และทุกหน้าต่าง (ผูกผ่าน bind_all ใน MyApp)
+# * เทคนิคคือ เช็คว่า ascii คือไร แล้วดูด้วยว่า นอกจากรับแบบ ascii แล้วรับแบบ keysym(ตัวอักษรจริง)ว่าตรงกับ ascii ไหม ถ้าไม่ตรงแปลว่าคนละภาษาแน่นอน เพราะ มันจะได้ ??
+# / มีไว้รองรับภาษาอื่นๆ ที่ไม่ใช่ภาษาอังกฤษโดยเฉพาะ เช่น ภาษาไทย
+def _onKeyRelease(event):
+    # print("press :", event.keysym)
+    ctrl = (event.state & 0x4) != 0
+    if event.keycode == 88 and ctrl and event.keysym.lower() != "x":
+        event.widget.event_generate("<<Cut>>")
+
+    if event.keycode == 86 and ctrl and event.keysym.lower() != "v":
+        event.widget.event_generate("<<Paste>>")
+
+    if event.keycode == 67 and ctrl and event.keysym.lower() != "c":
+        event.widget.event_generate("<<Copy>>")
+
+    if event.keycode == 65 and ctrl and event.keysym.lower() != "a":
+        event.widget.event_generate("<<SelectAll>>")
 
 
 class MyApp:
@@ -385,6 +402,7 @@ class MyApp:
 
         # * Initialize AccelMode instance
         self.accel_mode = AccelMode(self)
+        self.accel_mode.on_save_failed = self._on_accel_save_failed
         if hasattr(self, '_saved_accel_dir') and self._saved_accel_dir:
             try:
                 self.accel_mode.accel_file_dir = self._saved_accel_dir
@@ -987,6 +1005,8 @@ class MyApp:
         """
         # Bind mouse wheel event to root window
         self.root.bind_all("<MouseWheel>", self._on_mousewheel)
+        # ผูก key shortcut ทุกหน้าต่าง (รวม CTkToplevel) ด้วย add="+" เพื่อไม่ทับ binding เดิม
+        self.root.bind_all("<Key>", _onKeyRelease, add="+")
 
     def _on_mousewheel(self, event):
         """
@@ -1138,6 +1158,7 @@ class MyApp:
             self.accel_del_btn.grid(row=0, column=7, padx=5)
             self.accel_stop_all_btn.grid(row=0, column=8, padx=5)
             self.display_acc_btn.grid(row=0, column=9, padx=5)
+            self.accel_view_btn.grid(row=0, column=10, padx=5)
 
         # * ถ้า Accel mode ไม่ทำงาน
         else:
@@ -1146,6 +1167,7 @@ class MyApp:
             self.accl_dir_namedisplay_on_btn.grid_remove()
             self.open_accel_file_btn.grid_remove()
             self.add_trans_to_accel_file_btn.grid_remove()
+            self.accel_view_btn.grid_remove()
 
             # Remove accel mode buttons from entry_frame
             self.accl_start_btn.grid_remove()
@@ -1281,6 +1303,16 @@ class MyApp:
             fg_color="#2b5b84",
             hover_color="#1e3f5c",
             width=45,
+            height=25
+        )
+
+        self.accel_view_btn = CTkButton(
+            self.entry_frame,
+            text="View",
+            command=lambda: open_accel_viewer_window(self),
+            fg_color="#2b5b84",
+            hover_color="#1e3f5c",
+            width=50,
             height=25
         )
 
@@ -2008,6 +2040,14 @@ class MyApp:
 
     def open_cp_pattern_viewer(self):
         open_cp_pattern_window(self)
+
+    def _on_accel_save_failed(self, path):
+        # เรียกจาก worker thread ผ่าน callback -> ส่งต่อไปเธรด UI ก่อนแสดงป๊อปอัป
+        self.root.after(0, lambda: messagebox.showwarning(
+            "Accel Excel",
+            "บันทึกไฟล์ Accel ไม่ได้ เพราะไฟล์อาจถูกเปิดอยู่ใน Excel\n"
+            "กรุณาปิดไฟล์ Accel ใน Excel ข้อมูลที่ค้างจะถูกบันทึกในรอบบันทึกที่สำเร็จถัดไปโดยอัตโนมัติ\n\n"
+            f"{os.path.basename(path)}"))
 
     def select_cp_excel(self):
         self.cp_table_location = filedialog.askopenfilename(
@@ -2885,25 +2925,8 @@ class MyApp:
         #! pattern = re.compile(r'^[a-zA-Z0-9ก-๙\s\W\_]+$')
         #! pattern = re.compile(r'^[a-zA-Z0-9ก-๙\s\W_!@#$%^&*()\-_=+/[\]{}|;:\'",<.>/?]+$') ต่างกันตรงที่มี "     กับไม่มี " ตอน testใน regex101 มันใส่ " แล้ววมันไม่ทำงาน ซึ่งพอลบออกมาก็ใช้งานได้ปกติ
 
-        # * สำหรับแก้ปัญหาข้อที่ 38 // pattern ใหม่
-        pattern = re.compile(
-            r'^[a-zA-Z0-9ก-๙\s\W_!@#$%^&*()\-_=+/[\]{}|;:\',<.>/?]+$')
-        is_usable = bool(re.match(pattern, text))
-        if is_usable:
-            return text
-        else:
-
-            try:
-                translator = Translator()
-                lang_src = translator.detect(text).lang
-                print("Whare are you from: ", lang_src)
-                translation = translator.translate(
-                    text, src=lang_src, dest='en')
-                print("Translated name", translation.text)
-                return translation.text
-            except:
-                print("google ก็แปลให้ไม่ได้เอาชื่อ", text, "ไปแทนนะ")
-                return text
+        # แปลผ่าน functions/name_translator.py (backend alibaba) คืนชื่อเดิมเมื่อแปลไม่ได้
+        return translate_name(text)
 
     def cus_tel_fixer(self, tel):
         if len(tel) == 10:
@@ -3566,7 +3589,10 @@ class MyApp:
                 print('สินค้ารวมค่าส่ง: ', self.f(self.nondistortedData['จำนวนเงินทั้งหมด'] + float(self.cus_ship_cost.get())))
                 self.update_log(f"เวลาที่สั่ง: {self.cus_purchase_time.get()}")
                 self.update_log(f"ค่าขนส่ง: {self.f(self.cus_ship_cost.get())}")
-                self.update_log(f"ราคาที่ต้องยิงทั้งหมด+ค่าส่ง-sellervoucher: {self.f(self.financials.total_cart_price)}")
+                self.update_log(f"ราคาที่ต้องยิงทั้งหมด+ค่าส่ง ก่อนหัก seller voucher: {self.f(self.financials.sum_price + self.financials.shipping_cost)}")
+                self.update_log(f"seller voucher (ระดับออเดอร์): {self.f(self.financials.seller_voucher)}")
+                for _sku, _exp in self.financials.item_expected_prices.items():
+                    self.update_log(f"expected SKU {_sku}: {self.f(_exp)}")
 
                 self.update_log(f" ")
                 self.update_log(f"-↓↓↓↓↓↓-หน้าสุดท้าย-↓↓↓↓↓↓-")
@@ -4338,7 +4364,6 @@ class UserAccount:
         # * Event Enter
         self.subwindow.bind(
             "<Return>", lambda event=None: self.submit_btn.invoke())
-        self.subwindow.bind("<Key>", _onKeyRelease)
 
         # * สร้างเฟรม
         self.subwin_frame = CTkFrame(self.subwindow)
@@ -9400,23 +9425,6 @@ if __name__ == "__main__":
     #     if ctrl_state and event.keycode == 67:
     #         event.widget.event_generate("<<Copy>>")
 
-    # * เทคนิคคือ เช็คว่า ascii คือไร แล้วดูด้วยว่า นอกจากรับแบบ ascii แล้วรับแบบ keysym(ตัวอักษรจริง)ว่าตรงกับ ascii ไหม ถ้าไม่ตรงแปลว่าคนละภาษาแน่นอน เพราะ มันจะได้ ??
-    # / มีไว้รองรับภาษาอื่นๆ ที่ไม่ใช่ภาษาอังกฤษโดยเฉพาะ เช่น ภาษาไทย
-    def _onKeyRelease(event):
-        # print("press :", event.keysym)
-        ctrl = (event.state & 0x4) != 0
-        if event.keycode == 88 and ctrl and event.keysym.lower() != "x":
-            event.widget.event_generate("<<Cut>>")
-
-        if event.keycode == 86 and ctrl and event.keysym.lower() != "v":
-            event.widget.event_generate("<<Paste>>")
-
-        if event.keycode == 67 and ctrl and event.keysym.lower() != "c":
-            event.widget.event_generate("<<Copy>>")
-
-        if event.keycode == 65 and ctrl and event.keysym.lower() != "a":
-            event.widget.event_generate("<<SelectAll>>")
-
     root = CTk()
     # * options
     ctk.set_appearance_mode("Light")
@@ -9434,7 +9442,6 @@ if __name__ == "__main__":
     # root.resizable(False, False)
 
     # * > ทำให้กด copy, paste, cut จากภาษาอะไรก็ได้
-    root.bind('<Key>', _onKeyRelease)
 
     # * > ทำให้กด F12 เพื่อกดปุ่ม Finish
     root.bind('<F12>', lambda event: app.finish_order())

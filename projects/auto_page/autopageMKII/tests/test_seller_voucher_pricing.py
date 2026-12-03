@@ -74,10 +74,11 @@ class TestSellerVoucherPricing(unittest.TestCase):
             seller_voucher=300.0,
         )
 
-        # Voucher should be deducted from the most expensive SKU
+        # หลาย SKU และ voucher ระดับออเดอร์ไม่มีข้อมูลระดับแถว -> ไม่รู้ว่าเป็นของ SKU ไหน จึงไม่หักเข้า SKU ใด
         self.assertEqual(fin.item_expected_prices["SKU-CHEAP"], 200.0)
-        self.assertEqual(fin.item_expected_prices["SKU-EXPENSIVE"], 900.0)
-        self.assertEqual(fin.total_cart_price, 1100.0)
+        self.assertEqual(fin.item_expected_prices["SKU-EXPENSIVE"], 1200.0)
+        self.assertEqual(fin.total_cart_price, 1400.0)
+        self.assertEqual(fin.final_billing_price, 1100.0)  # ยอดออกบิลยังหัก voucher ระดับออเดอร์
 
     def test_find_all_cp_candidates_matches_discounted_seller_voucher_price(self):
         """ทดสอบว่า POSPricingReconciler ค้นหา row ที่มี sale_price ตรงกับราคาที่หัก Seller Voucher (เช่น 500 บาท)"""

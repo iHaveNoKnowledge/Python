@@ -16,6 +16,18 @@
   - หลังแก้ logic propagation เสร็จแล้ว (ดู changelog 2026-11-13) — ไฟล์มี 55 แถวที่มี "ยิงต่ำกว่า … (auto-suggest)" โดยเป็นของจริงแค่ 6 แถว (เลขในโน้ตตรงกับ oc) อีก 49 แถวถูก propagation ใส่ รอ confirm ก่อนตัดเฉพาะส่วนโน้ตออก
 - [ ] **[Tests: 2 เคสล้ม + 1 loader error (pre-existing)]**:
   - `test_seller_voucher_pricing` (2 เคส), `test_cp_date_auto_correction` (loader error) — ล้มอยู่ก่อนแล้ว (ยืนยันซ้ำแล้วด้วย stash โค้ดแล้วรัน) ไม่เกี่ยวกับการแก้รอบนี้ (เคส `test_realtime_ambiguity_and_remark` ที่เคยล้ม แก้แล้วใน changelog 2026-11-13)
+- [x] **[Payment: สูตร pos_price ของ Price Mismatch ขัดกันในไฟล์เดียว]**:
+  - **ความหมายที่ยืนยันแล้ว** (ดูภาพหน้า SMCO): Total Amt = ยอด POS หน้าแรกหลังปรับราคายิง, Receive Amt = ยอดเป้าหมายที่ต้องออกบิลจาก marketplace, Change (`wrimagecard-lightGray`) = Receive − Total = เป้าหมาย − POS
+  - **สูตรที่ถูก**: `pos_price = target − balance` (เป็น POS total)
+  - **แก้**: `functions/pos/payment_handler.py` บรรทัดของ Verify (`~557`) จากเดิม `final_price + bal_val` เป็น `final_price − bal_val` ให้ตรงกับ pop-up path; อัปเดตค่าคาดหวังใน `tests/test_final_page_validator.py` (3 เคส) ให้ตรงกับความหมายนี้
+  - **หมายเหตุ**: commit `b862907f` เคยเปลี่ยนสูตร pop-up เป็น `target + balance` ซึ่งผิด ถูก revert แล้ว
+  - **ดึงสูตรเป็น helper**: `POSPaymentHandler.pos_total_from_change(target, change)` ใช้ทั้งสองเส้นทาง
+  - **อ่าน Change ไม่ได้**: ไม่ตั้ง balance เป็น 0 แล้วถือว่าตรงอีกต่อไป แต่แสดง warning (พร้อมรายการ SKU ที่ไม่ตรง ถ้ามี) และคืน False ให้ผู้ใช้ตรวจเอง
+  - **ตัดสินจากยอด POS ที่คำนวณได้ (ไม่ใช่ Change)**: `ProductManager.verify_item_price` เพิ่ม `qty` ต่อแถว แล้ว `POSPaymentHandler.pos_total_from_price_rows` รวม (ราคาต่อหน่วยจริง x จำนวน) ทุกแถว; ยอดรวมต่างจากเป้าหมาย = เตือน; Change ที่ไม่ตรงกับ (เป้าหมาย - ยอด POS) = เตือนเป็นตัวตรวจซ้ำ
+  - ถ้าคำนวณยอด POS ไม่ได้: ไม่ถือว่าตรง; ถ้ามี SKU ไม่ตรงให้เปิด pop-up เดิม (ไม่แสดงยอด POS), ถ้าไม่มีให้แจ้งเตือนทั่วไป
+  - **ยังไม่ได้ทดสอบบนหน้า SMCO จริง**: การจับคู่แถวราคา/จำนวนและค่าขนส่ง SV0-000101 ต้องยืนยันบนหน้าจอ
+  - **เทสต์**: `test_final_page_validator` 24/24 OK รวมตัวอย่างจริง และกรณีใหม่ของการตัดสินจากยอด POS (เป้าหมาย 10740, Change -50 → POS 10790) ทั้ง helper และ pop-up path
+  - ล้มอยู่ก่อนงาน accel viewer (ทดสอบซ้ำบน commit `22cec4fc` แล้ว) — ยังไม่แก้ เพราะเป็นตัวเลขเงิน ต้องยืนยันว่า `_get_remaining_balance` (ค่าใน `wrimagecard-lightGray`) เป็นยอด "ยังต้องชำระ" หรือ "ยอดเกิน" ก่อน
 - [x] **[CP Pattern Viewer: พิมพ์ค้นหาค้างบางจังหวะ — debounce/throttle]**:
   - **สาเหตุ**: `_make_search_bar` bind `<KeyRelease>` → `on_change()` (populate) ทุกตัวอักษร บน main thread เดียวกับ input → rebuild widget ทั้งแผงชนกับการพิมพ์
   - **แก้** (`functions/cp_pattern_viewer.py`):
@@ -79,6 +91,74 @@
 ---
 
 ## 📦 3. ประวัติการแก้ไขแต่ละเวอร์ชัน (Changelog)
+
+### [ver5.x.x] - 2026-12-01 (seller voucher ระดับออเดอร์: นับครั้งเดียว และไม่เดาว่าเป็นของ SKU ไหน)
+- [X] **[ออเดอร์หลาย SKU ที่มี seller voucher ระดับออเดอร์ถูกหักเข้า SKU สูงสุดโดยไม่มีหลักฐาน]**:
+  - **เหตุผล**: voucher ระดับออเดอร์ไม่ได้ระบุว่าเป็นของ SKU ไหน กฎเดิมหักเข้า SKU ที่ยอดสูงสุด ทำให้ expected ของ CO6-011872 เป็น 16,340 แทน 16,390 (ออเดอร์ 261130KJW8AS4F)
+  - **หมายเหตุ**: การนำเข้าปัจจุบันส่ง voucher เป็นยอดระดับออเดอร์ ไม่ได้ใส่ในรายการสินค้า ดังนั้นการนับค่าซ้ำข้ามแถวที่เพิ่มไว้เป็นการป้องกันเท่านั้น ไม่ใช่บั๊กที่เกิดจริง
+  - **เพิ่มเติม**: log สรุปออเดอร์แสดง seller voucher ระดับออเดอร์ และ expected ราย SKU; ป้ายบรรทัดยอดก่อนหัก voucher แก้ให้ตรงกับค่าที่แสดง
+  - **แก้** (`functions/pos/pricing_engine.py` ใน `OrderFinancials.recalculate`): ค่าที่ไม่ใช่ศูนย์เท่ากันทุกแถว (มากกว่า 1 แถว) นับเป็นยอดระดับออเดอร์ครั้งเดียว; SKU เดียวหักเข้า SKU นั้น; หลาย SKU ไม่หักเข้า SKU ใด (ยอดยังหักที่ `final_billing_price` และแจ้งผ่าน S.V.Notice)
+  - **เทสต์**: `tests/test_seller_voucher_order_level.py` (5 เคส); `tests/test_seller_voucher_pricing.py` แก้ `test_order_financials_order_level_seller_voucher_fallback` ให้ยืนยันพฤติกรรมใหม่ (ไม่หักเข้า SKU แพงสุด)
+  - **ผลเทสต์**: `test_seller_voucher_pricing` เหลือ 2 เคสที่ล้มอยู่ก่อนแล้ว (ตามรายการ pre-existing); `test_final_page_validator` และ `test_preselected_coupon_recommendation` ผ่าน
+  - **ข้อจำกัด**: ยังไม่ได้ทดสอบบน SMCO จริงกับออเดอร์หลาย SKU; `test_realtime_ambiguity_and_remark` ล้มจากการ import `functions` ไม่เกี่ยวกับการแก้นี้
+  - **เอกสาร**: ADR-0006 (แทนที่ ADR-0005) และ GLOSSARY
+
+### [ver5.x.x] - 2026-12-01 (แปลชื่อลูกค้าด้วย translators/alibaba แทน deep-translator)
+- [X] **[แปลชื่อลูกค้าที่ deep-translator โดน rate limit และ googletrans 3.0.0/4.0.2 ใช้ไม่ได้]**:
+  - **เหตุผล**: deep-translator ตอบ `TooManyRequests` ทุกคำขอ; googletrans 3.0.0 พังที่ detect; googletrans 4.0.2 คืนข้อความเดิมโดยไม่แปล (ดู issue #5)
+  - **แก้**: logic ย้ายไป `functions/name_translator.py` (`translate_name`) ใช้ `translators` 6.0.4 backend `alibaba` (ไม่ต้องใช้ API key) เมธอด `MyApp.translator` เรียก `translate_name` คืนชื่อเดิมเมื่อแปลพังหรือผลว่าง `requirements.txt` เปลี่ยนจาก `deep-translator==1.11.4` เป็น `translators==6.0.4`
+  - **เทสต์**: `tests/test_name_translator.py` (6 เคส: ชื่อใช้ได้ไม่เรียกแปล, ชื่อต่างประเทศถูกแปล, error/ผลว่าง/None คืนชื่อเดิม)
+  - **ข้อจำกัด**: เป็น endpoint ฟรีที่ไม่เป็นทางการ อาจถูกบล็อก; ชื่อลูกค้าถูกส่งไปยังบริการของ Alibaba ต้องตรวจนโยบายข้อมูลก่อนใช้งานจริง; ทดสอบการแปลจริงกับ Alibaba แล้ว (ชื่อไทย "สมชาย ใจดี" → "Somchai Jaidee") แต่ยังไม่ได้ทดสอบในแอป GUI
+
+### [ver5.x.x] - 2026-11-30 (must-fix จาก review PR #1: ราคาสตางค์, ยอด POS ไม่รู้, .bak, dialog บนเธรด UI)
+- [X] **[verify_item_price ตัดสตางค์ทิ้ง]**: `split('.')[0]` ทำให้ "1,234.50" เป็น 1234 แก้เป็นคงทศนิยม (`functions/product_manager.py`) เทสต์: `test_satang_is_kept`
+- [X] **[ยอด POS คำนวณไม่ได้ เดิมแจ้งเตือนจากเธรดบอทแล้วให้ผ่าน]**: `check_and_prompt_price_mismatch` ส่งเคสนี้เข้า `prompt_price_mismatch_dialog` ที่รันบนเธรด UI และรอผู้ใช้ตอบ dialog มี `pos_unknown` เพื่อแสดงว่า "คำนวณไม่ได้" แทนตัวเลข (`functions/pos/payment_handler.py`) เทสต์: `test_unknown_pos_total_and_no_sku_opens_dialog_not_messagebox`
+- [X] **[.bak ถูกทับด้วยไฟล์เสีย]**: `_commit_with_backup` สำรองเฉพาะเมื่อไฟล์จริงเป็น xlsx ที่สมบูรณ์ (`functions/accel_mode.py`) เทสต์: `test_commit_does_not_overwrite_good_bak_with_corrupt_live_file`
+- [X] **[restore ตอนอ่านทับไฟล์ที่กำลังถูกเขียน]**: การอ่านจะคืนค่าจาก .bak เฉพาะเมื่อไฟล์เสียและไม่ถูกแก้ไขมาอย่างน้อย 5 วินาที (`restore_accel_backup_if_corrupt(min_age_s=5.0)`) การบันทึกและ default ไม่เปลี่ยน เทสต์: `test_restore_skipped_for_fresh_corrupt_file_when_min_age_set`, `test_restore_old_corrupt_file_when_min_age_set`
+- [X] **[ลบ dead ternary `diff_sign`]**: ค่า diff ถูกส่งไปข้อความตรงๆ อยู่แล้ว
+- **ยังไม่ได้ทำ**: ย้อน googletrans/httpcore กลับ (`autopage_MKII_ver5.x.x.py`) ยังไม่ผ่าน jev gate (0.69) รอยืนยันก่อน; ยืนยันพฤติกรรม SMCO ที่ onblur ปรับค่า target กับหน้าจริงก่อนจัดการ `change_disagrees`
+
+### [ver5.x.x] - 2026-11-30 (verify_item_price อ่านราคาจาก textContent เมื่อ .text ว่าง)
+- [X] **[Price mismatch จากหน้า Payment: `pos_prices` ว่าง ทำให้ราคาเป็น NOT_FOUND]**:
+  - **เหตุผล**: `check_and_prompt_price_mismatch` เรียก `verify_item_price` ตอนอยู่หน้า Payment ซึ่งแถวสินค้าถูกซ่อน (ng-hide) ทำให้ `.text` ของ element ราคาเป็น `''` ทุกแถว เกิด `could not convert string to float: ''` แล้ว `pos_prices = {}` (ขณะที่ `verify_item_qty` อ่าน qty ได้เพราะใช้ `textContent` อยู่แล้ว)
+  - **แก้** (`functions/product_manager.py`): เพิ่ม `_read_text(el)` อ่าน `.text` ก่อน ถ้าว่างจึง fallback เป็น `textContent`; ใช้กับ SKU, qty, ราคาใน `verify_item_price` — ถ้า `.text` อ่านได้ผลลัพธ์เหมือนเดิมทุกประการ, XPath และการคำนวณราคา/หารด้วย qty ไม่เปลี่ยน
+  - **เทสต์**: `tests/test_verify_item_price_hidden_text.py` (4 เคส: ซ่อนแล้วอ่านจาก textContent, `.text` อ่านได้ไม่เปลี่ยน, qty หารราคาถูก, ว่างทั้งคู่ยังเป็น NOT_FOUND); `test_final_page_validator` (24) และ `test_price_mismatch_summary` (6) ผ่าน
+  - **ข้อจำกัด**: ยังไม่ได้ยืนยันกับ DOM จริงของหน้า Payment; fallback ใช้ textContent ซึ่งอาจรวมข้อความที่ซ่อนอยู่ใน element ราคา ต้องตรวจบนเครื่องจริงก่อนปิดงาน
+  - **หมายเหตุ**: รันเทสต์ที่พิมพ์ภาษาไทยบน Windows ต้องตั้ง `PYTHONUTF8=1` ไม่เช่นนั้น stdout เป็น cp1252 แล้วเทสต์ล้มด้วย `UnicodeEncodeError` (ไม่เกี่ยวกับโค้ด)
+
+### [ver5.x.x] - 2026-11-24 (Accel Processed_Logs viewer, .bak-safe Accel writes)
+- [X] **[Accel: หน้าต่างดู Processed_Logs (อ่านอย่างเดียว)]**:
+  - **เหตุผล**: ดูผลการออกบิล (bill_no, price, sn, tracking) โดยไม่ต้องเปิด xlsx ด้วย Excel/LibreOffice ซึ่งเสี่ยงให้ไฟล์เสียและเปิดช้า
+  - **แก้**: `functions/accel_viewer.py` (ใหม่) — อ่านด้วย pandas เท่านั้น ไม่เขียนไฟล์ แสดง 9 คอลัมน์, ค้นหาทุกคอลัมน์, คลิกหัวคอลัมน์เพื่อเรียง, โหลดใหม่อัตโนมัติเมื่อ mtime/ขนาดไฟล์เปลี่ยน, แถบเตือนเมื่อ `excel_save_failed`; ลากเลือกช่องแล้ว Ctrl+C คัดลอกเป็นข้อความแยกด้วย tab (ค่าเต็ม ไม่ตัด, รองรับ keycode ของ layout ไทย)
+  - ปุ่ม `View` ใน top frame (คอลัมน์ 10) แสดงเฉพาะตอน Accel mode ทำงาน; หน้าต่างไม่ใช้ grab/topmost
+  - **เทสต์**: `tests/test_accel_viewer.py` (กรอง/เรียง/คัดลอก/ตัดข้อความ) + smoke บน GUI จริง: คลิกหัวคอลัมน์เรียง, ลากเลือก+Ctrl+C ได้ค่าตรงช่วง, ไฟล์เปลี่ยนแล้วโหลดใหม่, แถบเตือนขึ้น
+- [X] **[Accel Excel: สำรอง .bak + ตรวจไฟล์หลังบันทึก + กู้คืนไฟล์เสีย]**:
+  - **แก้** (`functions/accel_mode.py`): `_commit_with_backup` — ก่อนแทนที่ copy ไฟล์เดิมเป็น `<ชื่อ>.xlsx.bak`; หลังเขียนถ้า `is_valid_xlsx` ไม่ผ่านจะคืนค่าจาก .bak และถือว่าบันทึกล้มเหลว; `restore_accel_backup_if_corrupt` ตอนโหลดไฟล์ (กรณีโปรแกรมปิดกลางการ copy จะกู้คืนตอนบันทึกรอบถัดไปหรือเปิดไฟล์ครั้งถัดไป); fallback `copyfile` สำหรับ LibreOffice ยังคงเดิม และไม่สร้าง `.bak` ให้ไฟล์ temp ภายใน
+  - **แจ้งเตือน**: callback `on_save_failed` (ตั้งจากหน้าหลัก `_on_accel_save_failed`) แสดง messagebox ครั้งเดียวต่อการล้มเหลวหนึ่งช่วง ผ่าน `root.after`; ข้อมูลค้างจะถูกบันทึกในรอบที่สำเร็จถัดไป
+  - **เทสต์**: `tests/test_accel_backup_restore.py` (11 เคส); `test_accel_save_atomic` และ test accel อื่นผ่านทั้งหมด (รวม 60 เคส)
+  - **ข้อจำกัด**: ถ้าโปรแกรมถูกปิดกลางการ copy ไฟล์อาจค้างครึ่งเดียว ยังไม่ได้ทดสอบกับ LibreOffice/Excel ที่เปิดไฟล์จริงในรอบนี้ (ทดสอบด้วยไฟล์จำลองเท่านั้น)
+
+### [ver5.x.x] - 2026-11-23 (CP viewer responsiveness, non-modal, Thai-layout shortcuts)
+- [X] **[CP Pattern Viewer: การค้นหาไม่ค้างแล้ว — row cache]**:
+  - **สาเหตุ**: ทุกครั้งที่ผลค้นหาเปลี่ยน `populate()` destroy แล้วสร้าง CTk widget ของทุกแถวใหม่ (CTkFrame + CTkLabel หลายตัวต่อแถว) บน main thread — วัดได้ GUI ค้าง ~0.9 วินาทีต่อการพิมพ์ 1 ตัว และ ~1.1 วินาทีตอนล้างช่องค้นหา (CP Data 123 SKU)
+  - **แก้** (`functions/cp_pattern_viewer.py`):
+    - เพิ่ม `_CachedRows`: สร้างแถวครั้งเดียว (lazy ตอนแสดงครั้งแรก) แล้วค้นหาด้วย `pack` / `pack_forget` เท่านั้น; `sig` (ค่าของข้อมูลต้นทาง + path) เปลี่ยนเมื่อไรจึงสร้างใหม่ทั้งหมด
+    - หน้า SKU list / price list: แถวและเส้นคั่นเป็น `tk.Frame` / `tk.Label` ธรรมดา (`_tk_cell`, `_paint_tk`) แทน CTk; สีแถวคงที่ตามตำแหน่งในลิสต์เต็ม และ `configure` เฉพาะตอนสีเปลี่ยน
+    - หน้า pattern detail: การ์ด (มีช่องแก้ไข) cache ด้วย — แก้ค่าที่ยังไม่บันทึกแล้วค้นหาไม่หาย; เลข "No. n" อัปเดตตามลำดับที่แสดงผ่าน `on_shown` และปุ่มลบใช้เลขล่าสุด
+  - **ผลวัด** (UI จริง, CP Data 123 SKU): พิมพ์ตัวแรก 0.88s → ~0.14s; พิมพ์ตัวต่อไป ~0.9s → ~0.01s; ล้างช่องค้นหา 1.15s → ~0.34s (ที่เหลือคือ Tk วาด 123 แถวพร้อมกันครั้งเดียว — ยังไม่ทำ virtualization)
+  - **เทสต์**: `test_cp_pattern_viewer_sort_search` + `test_cp_pattern_complete` 30/30 OK; smoke บน GUI: price list ค้นไม่พบ → `แสดง 0/1` และล้างกลับได้; detail: แก้ค่าในการ์ดแล้วค้นหา/ล้าง ค่ายังอยู่, ข้อความ "ไม่พบแถวที่ค้นหา" ขึ้นถูกต้อง
+- [X] **[CP Pattern Viewer: หน้าต่างไม่บล็อกหน้าหลัก]**:
+  - **สาเหตุ**: CP Patterns (SKU list / price list / pattern detail) ตั้ง `grab_set()` และ `-topmost` ทำให้หน้าต่างหลักคลิกไม่ได้จนกว่าจะปิด
+  - **แก้**: เอา `grab_set()` (ทั้ง 3 constructor และใน `_focus_existing_view`) และ `-topmost` ออก — เป็นหน้าต่างปกติ ทดสอบ: เปิดค้างไว้แล้ว paste ในช่องออเดอร์หน้าหลักได้; `root.grab_current()` = None
+  - **หมายเหตุ**: หน้าต่าง "Data Source" ตอนเปิดแอปยัง modal (`grab_set`) ตามเดิม ไม่เกี่ยวกับ CP viewer
+- [X] **[Shortcut Ctrl+X/C/V/A ใช้ได้กับแป้นภาษาไทย และทุกหน้าต่าง]** (`autopage_MKII_ver5.x.x.py`):
+  - **สาเหตุ**: `_onKeyRelease` (จับ shortcut ตาม keycode แล้วส่ง `<<Paste>>` ฯลฯ เมื่อ keysym ไม่ใช่ตัวอังกฤษ) ผูกไว้กับ `root` เท่านั้น และอยู่ใน `if __name__ == "__main__"` — `CTkToplevel` (CP Patterns, popup ต่างๆ) ไม่ได้รับ event เพราะ bindtags ไม่มี `.` ของ root
+  - **ตรวจแล้ว**: รหัส VK ของแป้นไทยตรงกับอังกฤษ (`VkKeyScanExW`: C=0x43, V=0x56, X=0x58, A=0x41) จึงไม่ใช่ปัญหาที่ keycode
+  - **แก้**: ย้าย `_onKeyRelease` เป็นระดับ module, ผูกด้วย `self.root.bind_all("<Key>", _onKeyRelease, add="+")` ใน `_setup_smart_scroll`; ลบ binding ซ้ำที่ root และ `UserAccount.subwindow` (กัน paste ซ้ำสองครั้ง)
+  - **ทดสอบ**: CP window keysym อังกฤษ/ไทย paste ได้ครั้งเดียว; หน้าหลักเช่นกัน
+- [X] **[เครื่องมือทดสอบ GUI — `.claude/skills/run-autopage-mkii/`]** (ไม่กระทบตัวแอป): `driver.py` รันแอปจริงใน process เดียว + control socket (`serve` / `send`), รองรับ attach browser 8989 ที่ login แล้ว (`--chrome-port 8989`), แยก keyring service (`AutoSamaticMKII-driver`), auto-answer messagebox (default No), watchdog dump stack, คำสั่ง `exec` สำหรับ script หลายบรรทัด
+- **ผลเทสต์ทั้งชุด**: 263 ผ่าน / 9 ไม่ผ่าน — 6 เทสต์ (final_page_validator, order_leak_guard, seller_voucher_pricing) และ 3 เทสต์ (test_baseurlfinder) ไม่ผ่านเหมือนก่อนการแก้ครั้งนี้ (ตรวจ 6 เทียบกับ backup ก่อนแก้ shortcut แล้ว)
+- **ยังเหลือ**: ล้างช่องค้นหา ~0.34s (วาดหลายร้อยแถว) — ถ้า CP Data โตมากอาจต้อง virtualization; ยังไม่ได้ทดสอบ CP Data ขนาดใหญ่ และการเรียงหลายการ์ดในหน้า pattern detail บน GUI จริง
 
 ### [ver5.x.x] - 2026-11-20 (debounce)
 - [X] **[CP Pattern Viewer: debounce ช่องค้นหา]**: `_make_search_bar` debounce ~150ms (`after`/`after_cancel`) + bind `<<Paste>>`/`<<Cut>>`/`<Return>` (Enter = flush); `_cancel_pending_debounce()` ที่ต้น `populate()` ทั้ง 3 หน้ากัน render ซ้ำ; tests 21/21 OK, py_compile OK

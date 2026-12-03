@@ -246,8 +246,7 @@ class POSPaymentHandler:
                         time.sleep(0.75)
                         final_price = 0
                         if self.app.marketplace_target.get() == 'SHOPEE':
-                            final_price = (self.app.sum_price + self.app.cus_ship_cost.get()
-                                           ) - self.app.cus_seller_voucher.get()
+                            final_price = (self.app.sum_price + self.app.cus_ship_cost.get()) - self.app.cus_seller_voucher.get()
                             if self._find_payment_input("IP005", timeout=0.0) is None:
                                 try:
                                     channel_key = f"{self.bot.operation_states.get('purchased_channel')}"
@@ -285,7 +284,8 @@ class POSPaymentHandler:
                                 self.driver.execute_script("arguments[0].click();", cn_flag_element)
                             except Exception as cn_err:
                                 print("Cannot toggle cnRefFlag:", cn_err)
-
+                                
+                        #! คือไร deplecated เพราะเป็น element ที่หาไม่เจอ
                         try:
                             self.driver.find_element(
                                 By.XPATH,
@@ -554,7 +554,7 @@ class POSPaymentHandler:
                                         bal_val = verification.get("balance", {}).get("value")
                                         if bal_val is None:
                                             bal_val = self._get_remaining_balance()
-                                        pos_price = round(final_price + bal_val, 2)
+                                        pos_price = self.pos_total_from_change(final_price, bal_val)
                                         diff = round(bal_val, 2)
                                         dialog_kwargs = {
                                             "target_price": final_price,
@@ -1135,18 +1135,21 @@ class POSPaymentHandler:
         diff: float,
         mismatched_skus: Optional[list[str]] = None,
         order_no: str = "",
+        pos_unknown: bool = False,
     ) -> bool:
         """
         แสดง Pop-up แจ้งเตือนยอดเงินไม่ตรง หรือ SKU ไม่ตรง และถามว่าต้องการย้อนกลับไปหน้าแรกหรือไม่
         ดึงหน้าต่างขึ้นมาแทรกด้านหน้าสุด (Topmost & Focus Force) เพื่อไม่ให้โดนโปรแกรมอื่นบัง
         """
         has_sku_err = bool(mismatched_skus)
-        has_price_err = abs(diff) >= 0.01
+        has_price_err = pos_unknown or abs(diff) >= 0.01
 
         if has_sku_err and has_price_err:
             title = "ตรวจพบสินค้า/ค่าขนส่งและยอดเงินไม่ตรงกับคำสั่งซื้อ!"
         elif has_sku_err:
             title = "ตรวจพบรายการสินค้า/ค่าขนส่งไม่ตรงกับคำสั่งซื้อ!"
+        elif pos_unknown:
+            title = "ตรวจยอด POS ไม่ได้ กรุณาตรวจราคาก่อนยืนยัน!"
         else:
             title = "ยอดเงินไม่ตรงกับราคาที่ต้องออกบิล!"
 
@@ -1161,11 +1164,14 @@ class POSPaymentHandler:
             msg_lines.append("")
 
         if has_price_err:
-            diff_sign = f"+{diff:,.2f}" if diff > 0 else f"{diff:,.2f}"
-            msg_lines.append("ยอดเงินไม่ตรง:")
+            msg_lines.append("ยอดเงินไม่ตรง:" if not pos_unknown else "ตรวจยอดไม่ได้:")
             msg_lines.append(f"• ราคาที่ต้องออกบิล (ลูกค้าจ่าย):  {target_price:,.2f} บาท")
-            msg_lines.append(f"• ราคาที่ทำมาจากหน้าแรก (POS):    {pos_price:,.2f} บาท")
-            msg_lines.append(f"• ส่วนต่าง:                      {diff_sign} บาท\n")
+            if pos_unknown or pos_price is None:
+                msg_lines.append("• ราคาที่ทำมาจากหน้าแรก (POS):    คำนวณไม่ได้ (ตรวจราคาบนหน้าจอเอง)\n")
+            else:
+                diff_sign = f"+{diff:,.2f}" if diff > 0 else f"{diff:,.2f}"
+                msg_lines.append(f"• ราคาที่ทำมาจากหน้าแรก (POS):    {pos_price:,.2f} บาท")
+                msg_lines.append(f"• ส่วนต่าง:                      {diff_sign} บาท\n")
 
         msg_lines.append("ต้องการให้บอทย้อนกลับไปหน้าแรก (Page 1) เพื่อแก้ไขให้ถูกต้องหรือไม่?")
         message = "\n".join(msg_lines)
@@ -1243,6 +1249,38 @@ class POSPaymentHandler:
 
         return result_holder[0]
 
+    @staticmethod
+    def pos_total_from_change(target_price: float, change: float) -> float:
+        """ยอด POS (Total Amt) จากค่า Change บนหน้าชำระเงิน
+
+        Change (wrimagecard-lightGray) = Receive (ยอดเป้าหมายจาก marketplace) - Total (ยอด POS)
+        ดังนั้น POS = เป้าหมาย - Change
+        ตัวอย่างจริง: เป้าหมาย 10740, Change -50 -> POS 10790
+        """
+        return round(float(target_price) - float(change), 2)
+
+    @staticmethod
+    def pos_total_from_price_rows(price_result) -> Optional[float]:
+        """ยอด POS รวม = ผลรวม (ราคาต่อหน่วยจริงบน POS x จำนวน) ของทุกแถว SKU
+
+        คืน None เมื่อข้อมูลไม่ครบ (ไม่ใช่ dict, แถวไม่มี actual/qty, หรือ NOT_FOUND)
+        """
+        if not isinstance(price_result, dict) or not price_result:
+            return None
+        total = 0.0
+        for info in price_result.values():
+            if not isinstance(info, dict):
+                return None
+            actual = info.get("actual")
+            qty = info.get("qty")
+            if actual in (None, "NOT_FOUND") or qty in (None, "NOT_FOUND"):
+                return None
+            try:
+                total += float(actual) * float(qty)
+            except (TypeError, ValueError):
+                return None
+        return round(total, 2)
+
     def check_and_prompt_price_mismatch(self, final_price: float) -> bool:
         """
         ตรวจสอบ SKU และยอดเงินในโหมด Manual หากไม่ตรงกับคำสั่งซื้อ จะแสดง Pop-up แจ้งเตือน
@@ -1293,24 +1331,48 @@ class POSPaymentHandler:
             except Exception as pm_err:
                 print("Cannot verify item qty in check_and_prompt_price_mismatch:", pm_err)
 
-        # 2. ตรวจสอบยอดเงินคงเหลือ (Remaining Balance)
+        # 2. ยอด POS คำนวณจากราคาบรรทัด SKU ที่บอทอ่านจากหน้า POS (ตัวตัดสินหลัก)
+        pos_total_calc = None
+        if pm and hasattr(pm, 'verify_item_price'):
+            try:
+                pos_total_calc = self.pos_total_from_price_rows(pm.verify_item_price())
+            except Exception as price_err:
+                print("Cannot verify item price in check_and_prompt_price_mismatch:", price_err)
+
+        # 3. กล่อง Change: ใช้เป็นตัวตรวจซ้ำเท่านั้น (onblur อาจปรับค่าจนผิดได้)
+        balance_unreadable = False
         try:
             time.sleep(0.3)
             balance_val: float = self._get_remaining_balance()
         except Exception as b_err:
             print("Cannot read remaining balance:", b_err)
             balance_val: float = 0.0
+            balance_unreadable = True
 
-        price_mismatch: bool = abs(balance_val) >= 0.01
+        target_price = float(final_price)
+
+        pos_unknown = pos_total_calc is None
+        if pos_unknown:
+            # ห้ามถือว่าราคาตรงเมื่อไม่รู้ยอด POS -> ส่งเข้า dialog บนเธรด UI และรอผู้ใช้ตอบ
+            self.app.update_log("⚠️ คำนวณยอด POS จากราคาบนหน้าจอไม่ได้ จึงตรวจยอดไม่ได้ ต้องให้ผู้ใช้ตรวจก่อนยืนยัน")
+            logger.warning(f"Order: {self.cus_order} - POS total unknown, waiting for operator")
+            pos_price = None
+            diff = 0.0
+            price_mismatch: bool = True
+        else:
+            pos_price = pos_total_calc
+            diff = round(target_price - pos_price, 2)  # Change = เป้าหมาย - ยอด POS
+            pos_mismatch: bool = abs(diff) >= 0.01
+            change_disagrees: bool = (not balance_unreadable) and abs(balance_val - diff) >= 0.01
+            if change_disagrees:
+                logger.warning(
+                    f"Order: {self.cus_order} - Change box {balance_val} ไม่ตรงกับยอด POS ที่คำนวณได้ "
+                    f"(ส่วนต่าง {diff}) อาจถูก validate SMCO ปรับค่า")
+            price_mismatch = pos_mismatch or change_disagrees
 
         # หากทั้ง SKU และราคาถูกต้อง -> ไม่ต้องเตือน
         if not mismatched_skus and not price_mismatch:
             return False
-
-        target_price = float(final_price)
-        pos_price = round(target_price - balance_val, 2)
-        diff = round(balance_val, 2)
-        diff_sign = f"{diff:,.2f}" if diff > 0 else f"{diff:,.2f}"
 
         if mismatched_skus:
             warn_sku_log = f"⚠️ [Item/Shipping Mismatch] พบสินค้า/ค่าขนส่งไม่ตรง: {'; '.join(mismatched_skus)}"
@@ -1318,12 +1380,12 @@ class POSPaymentHandler:
             self.app.update_log(warn_sku_log)
             logger.warning(f"Order: {self.cus_order} - {warn_sku_log}")
 
-        if price_mismatch:
+        if price_mismatch and not pos_unknown:
             warn_log = (
                 f"⚠️ [Price Mismatch] ยอดเงินไม่ตรง! "
                 f"ต้องออกบิล: {target_price:,.2f} บ. | "
                 f"บน POS (หน้าแรก): {pos_price:,.2f} บ. | "
-                f"ส่วนต่าง: {diff_sign} บ."
+                f"ส่วนต่าง: {diff:,.2f} บ."
             )
             print(warn_log)
             self.app.update_log(warn_log)
@@ -1331,6 +1393,7 @@ class POSPaymentHandler:
 
         order_no = self._get_active_order_no()
         dialog_kwargs = {"order_no": order_no} if order_no else {}
+        dialog_kwargs["pos_unknown"] = pos_unknown
         if mismatched_skus:
             should_return = self.prompt_price_mismatch_dialog(
                 target_price=target_price,
