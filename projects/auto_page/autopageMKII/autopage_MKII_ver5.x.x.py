@@ -44,6 +44,9 @@ from functions.utils.crypto import AccountManager
 from functions.utils.helpers import resource_path
 from functions.utils.report_manager import TestReportManager
 from functions.name_translator import translate_name
+from functions.customer_name import (build_customer_name, skip_translation_for, is_hq_customer_match,
+                                     expected_branch_code, plan_customer_record_fix, selected_label_is_ok,
+                                     customer_code_from_label)
 from loguru import logger
 from openpyxl import load_workbook
 try:
@@ -5227,6 +5230,7 @@ class Bot_POS:
                     self.select_cus_name_from_lis
                 )
                 print("click แล้ว")
+                self.sync_selected_customer_record_safe()
                 break
 
             except ValueError as ve:
@@ -5532,6 +5536,7 @@ class Bot_POS:
 
         current_cus_name: str = self.cus_name_span_elmt.text if self.cus_name_span_elmt else ""
 
+        desire_raw = cus_desire_name  # ชื่อดิบก่อนตัดคำ ใช้เทียบ HQ
         cus_desire_name = cus_desire_name.strip()
         cus_desire_name = re.sub(pattern_prefix, '', cus_desire_name)
         cus_desire_name = re.sub(pattern_branch, '', cus_desire_name).strip()
@@ -5596,7 +5601,7 @@ class Bot_POS:
                                       cus_name_list[i])
                                 # * ต้อง +1 เพราะว่า xpath รับค่าเป็นจำนวนเต็ม+ ไม่ใช่ index
                                 self.driver.find_element(
-                                    By.XPATH, f"/html/body/span/span/span[2]/ul/li[{i+1}]").click()
+                                    By.XPATH, f"//ul[@id='select2-memberSearch-results']/li[{i+1}]").click()
                                 return
 
                             except:
@@ -5604,20 +5609,30 @@ class Bot_POS:
                                 time.sleep(0.5)
                     # * personal (เพราะ column "ประเภทสาขา" ใน df มันจะ เป็น ประเภท "สาขาย่อย" แต่ไม่มีเลข)
                     else:
+                        # * ใบกำกับบุคคล: ป้ายใน li ต้องไม่มีวงเล็บเลย
+                        # * (ไม่มี '(สาขา...' และไม่มี '(สำนักงานใหญ่)')
+                        # * ใช้กฎเดียวกับ selected_label_is_ok ตอน expected == ''
+                        # * เพื่อให้ "ตัวที่เลือก" กับ "ตัวที่ตรวจหลังเลือก" ใช้เกณฑ์เดียวกัน
+                        # * names_no_code[i] คือป้ายที่ตัดรหัสลูกค้าออกแล้วแต่ยังมีวงเล็บอยู่
+                        if '(' in names_no_code[i]:
+                            print("เจอชื่อ แต่ป้ายมีวงเล็บสาขา/สนญ. ไม่ใช่ใบกำกับบุคคล ข้าม",
+                                  cus_name_list[i])
+                            continue
                         while not self.operation_thread.is_set():
                             try:
                                 print("เลือกชื่อลูกค้าใบกำกับแบบบุคคล",
                                       cus_name_list[i])
                                 # * ต้อง +1 เพราะว่า xpath รับค่าเป็นจำนวนเต็ม+ ไม่ใช่ index
                                 self.driver.find_element(
-                                    By.XPATH, f"/html/body/span/span/span[2]/ul/li[{i+1}]").click()
+                                    By.XPATH, f"//ul[@id='select2-memberSearch-results']/li[{i+1}]").click()
                                 return
 
                             except:
                                 print("No customer found")
                                 time.sleep(0.5)
 
-                elif not re.search(r"สาขา.*?\d{5}", name):
+                # * HQ: ต้องชื่อหลักตรงเป๊ะ + เป็นสำนักงานใหญ่ (ข้ามโรงแรม/สาขาที่ชื่อคล้ายกัน เช่น "(โรงแรมเคปภูดู)")
+                elif is_hq_customer_match(cus_name_list[i], desire_raw):
                     print("ชื่อที่ไม่มีสาขา อยู่ใน li")
                     while not self.operation_thread.is_set():
                         try:
@@ -5628,7 +5643,7 @@ class Bot_POS:
                             )
                             # * ต้อง +1 เพราะว่า xpath รับค่าเป็นจำนวนเต็ม+ ไม่ใช่ index
                             self.driver.find_element(
-                                By.XPATH, f"/html/body/span/span/span[2]/ul/li[{i+1}]").click()
+                                By.XPATH, f"//ul[@id='select2-memberSearch-results']/li[{i+1}]").click()
                             return
 
                         except:
@@ -8342,7 +8357,7 @@ class Bot_POS:
         # * press the upper right conor save btn
         self.current_checkpoint = "ปรับแต่งข้อมูลลูกค้า (บันทึกข้อมูลลูกค้าที่แก้ไขแล้ว)"
         time.sleep(0.5)
-        save_btn_xpath = '/html/body/div[2]/div[2]/div/div[1]/div[2]/div[2]/a'
+        save_btn_xpath = "//div//a[@id='createButton' and @ng-click='save()']"
         save_btn = WebDriverWait(self.driver, 10).until(
             EC.presence_of_element_located((By.XPATH, save_btn_xpath))
         )
@@ -8367,6 +8382,102 @@ class Bot_POS:
             #     'body div.swal2-container div.swal2-modal.show-swal2.visible button.swal2-confirm.styled').click()
         except:
             pass
+
+    def sync_selected_customer_record_safe(self):
+        """เรียกหลังเลือกลูกค้าใน SMCO: อ่านรหัสลูกค้าจาก dropdown แล้วซิงก์ชื่อ/สาขา (ไม่ให้ error ทำ order ล้ม)"""
+        try:
+            label = self.driver.find_element(By.XPATH, self.cus_name_dropdown_elmt_loc).get_attribute("textContent") or ""
+            cus_code = customer_code_from_label(label)
+            if not cus_code:
+                logger.warning(f"Order {self.cus_order}: sync customer record skipped, no code in '{label}'")
+                return
+            # * ชื่อและวงเล็บสาขาใน dropdown ถูกอยู่แล้ว -> ไม่ต้องเข้าหน้าลูกค้า (ยังไม่ตรวจ branchCode)
+            try:
+                shopee_code = self.app.data_frame[self.app.target_row]['รหัสประจำสาขา'].iloc[0]
+                if selected_label_is_ok(label, self.app.cus_name.get(), self.app.branch_type,
+                                        self.app.tax_branch_num.get(), shopee_code):
+                    logger.info(f"Order {self.cus_order}: ชื่อ/สาขาใน dropdown ถูกแล้ว ข้ามการซิงก์หน้าลูกค้า ({cus_code})")
+                    return
+            except Exception as skip_err:
+                logger.warning(f"Order {self.cus_order}: เช็คข้ามการซิงก์ไม่ได้ ทำการซิงก์ตามปกติ: {skip_err}")
+            self.sync_selected_customer_record(cus_code)
+        except RefreshRequiredException:
+            raise
+        except Exception as err:
+            self._raise_if_connection_error(err, "sync_selected_customer_record")
+            logger.warning(f"Order {self.cus_order}: sync customer record failed: {err}")
+            self.app.report_manager.record_customer_result(
+                self.cus_order, "SYNC_FAILED", error=str(err))
+        finally:
+            try:
+                self.driver.switch_to.window(self.merged_dict['SMCO :: เปิดการขาย'])
+            except Exception:
+                pass
+
+    def sync_selected_customer_record(self, cus_code: str):
+        """ตรวจหน้าข้อมูลลูกค้าที่เลือกแล้วแก้ Name (TH/EN) และ branchCode ให้ตรงกับออเดอร์ (อัตโนมัติ)
+        - ชื่อ TH: ตัดช่องว่างทั้งหมดในวงเล็บสาขา
+        - ชื่อ EN: ต้องเท่ากับ TH เสมอ
+        - branchCode: สำนักงานใหญ่ = 00000, สาขาย่อย = รหัสจาก Shopee
+        ไม่มีค่าที่ต้องแก้ก็ไม่บันทึก
+        """
+        self.current_checkpoint = "ปรับแต่งข้อมูลลูกค้า (ซิงก์ชื่อ/branchCode หลังเลือกลูกค้า)"
+        branch_type = str(self.app.branch_type)
+        # * ใช้ค่าที่ออเดอร์ใช้จริง (อาจมาจากหมายเหตุลูกค้าที่กรอกล่าสุด) ไม่ใช้คอลัมน์ รหัสประจำสาขา ที่อาจค้างเก่า
+        effective_branch = self.app.tax_branch_num.get()
+        # * สาขาย่อยที่คอลัมน์รหัสประจำสาขาว่าง = ลูกค้าบุคคล ไม่ตรวจ branchCode
+        shopee_branch = self.app.data_frame[self.app.target_row]['รหัสประจำสาขา'].iloc[0]
+        expected = expected_branch_code(branch_type, effective_branch, shopee_branch)
+
+        self.get_tabs()
+        if 'SMCO :: ลูกค้า' not in self.merged_dict:
+            self.open_customer_edit_page()
+        self.direct_to_customer_info(cus_code)
+
+        # * เข้าโหมดแก้ไขด้วย locator เดียวกับ edit_cus_info
+        edit_btns = self.driver.find_elements(
+            By.CSS_SELECTOR, "div.btn-group.pull-right a.btn.btn-default")
+        if edit_btns and edit_btns[0].is_displayed():
+            edit_btns[0].click()
+
+        name_th_el = WebDriverWait(self.driver, 12).until(EC.element_to_be_clickable(
+            (By.CSS_SELECTOR, "input[ng-model='storeModel.nameTh']")))
+        name_en_el = self.driver.find_element(By.CSS_SELECTOR, "input[ng-model='storeModel.nameEn']")
+        branch_el = self.driver.find_element(By.CSS_SELECTOR, "input#branchCode")
+
+        changes = plan_customer_record_fix(
+            name_th_el.get_attribute("value"), name_en_el.get_attribute("value"),
+            branch_el.get_attribute("value"), expected)
+        print(f"Order: {self.cus_order}: sync {cus_code} changes={changes} expected_branch={expected!r}")
+        if not changes:
+            logger.info(f"Order {self.cus_order}: customer {cus_code} already matches, no save")
+            return
+
+        if 'name_th' in changes:
+            self.js_input_value(name_th_el, changes['name_th'])
+        if 'name_en' in changes:
+            self.js_input_value(name_en_el, changes['name_en'])
+        if 'branch_code' in changes:
+            self.js_input_value(branch_el, changes['branch_code'])
+        time.sleep(0.3)
+
+        save_btn = WebDriverWait(self.driver, 10).until(
+            EC.element_to_be_clickable((By.XPATH, "//div//a[@id='createButton' and @ng-click='save()']")))
+        self.driver.execute_script("arguments[0].scrollIntoView(true);", save_btn)
+        time.sleep(0.3)
+        try:
+            save_btn.click()
+        except Exception:
+            self.driver.execute_script("arguments[0].click();", save_btn)
+
+        popup = self.wait_and_get_popup(8)
+        popup_text = popup.text if popup else ""
+        if popup_text and not ("Save Successfully." in popup_text or "บันทึกข้อมูลสำเร็จ" in popup_text):
+            raise ValueError(f"บันทึกข้อมูลลูกค้า {cus_code} ไม่สำเร็จ: {popup_text[:120]}")
+        self.click_popup_confirm_button(timeout=5)
+        logger.info(f"Order {self.cus_order}: customer {cus_code} updated {changes}")
+        self.app.report_manager.record_customer_result(
+            self.cus_order, "SYNCED", customer_code=cus_code)
 
 #! Deprecated: data ที่ดึงมาโดยตรงมันแยก part ที่อยู่สวยงามอยู่ละ ไม่ต้องตัดแต่ง มั้ง
 # * function แยก address:str ที่ได้จาก vatinfo ให้เป็น part ย่อย (เขต, แขวง, จังหวัด, ปณ.)-------------------------------------

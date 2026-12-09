@@ -92,6 +92,43 @@
 
 ## 📦 3. ประวัติการแก้ไขแต่ละเวอร์ชัน (Changelog)
 
+### [ver5.x.x] - 2026-12-09 (ซิงก์ลูกค้าไม่เคยทำงานจริง: อ่านรหัสจาก dropdown ที่มีเครื่องหมาย ×)
+- **ปัญหา**: textContent ของ `#select2-memberSearch-container` เริ่มด้วยปุ่มลบ `×` (`select2-selection__clear`) เช่น `×cx200600023450-...` แต่ `sync_selected_customer_record_safe` ใช้ `re.match(r'\s*(C\w+)-')` ซึ่งไม่ match ทำให้ log ขึ้น `sync customer record skipped` ทุกออเดอร์ (พบจากออเดอร์ `261202RKWJEYWP`) ผลคือการซิงก์ชื่อ/branchCode ไม่เคยทำงานจริง
+- **แก้**: `functions/customer_name.py` `customer_code_from_label(label)` (ใหม่) ใช้ `re.search(r'^\s*\W*([A-Za-z][A-Za-z0-9]*)-')` รองรับรหัสทุกรูปแบบ (เช่น `C2606251124`, `C000002`, `cx200600023450`, `CX...`) และ `×` นำหน้า; `selected_label_is_ok` ตัด prefix รหัสด้วย pattern เดียวกัน; `autopage_MKII_ver5.x.x.py` `sync_selected_customer_record_safe` ใช้ helper นี้แทน regex เดิม
+- **หมายเหตุ**: jev gate ได้ 0.69 (ต่ำกว่าเกณฑ์ 0.80) ผู้ใช้ยืนยันให้แก้ต่อ
+- **เทสต์**: `tests/test_customer_hq_select.py` ผ่าน 37 เคส (รวม `TestCustomerCodeFromLabel` 4 เคส); `tests/test_customer_edit_info.py` ผ่าน
+- **ผลกระทบ**: หลังแก้ การซิงก์จะทำงานจริงในออเดอร์ที่ไม่ข้าม และอาจบันทึกข้อมูลลูกค้าบน SMCO
+- **ยังไม่ได้ทำ**: ยังไม่ได้รันกับ SMCO จริงหลังแก้รอบนี้
+- **ข้อจำกัดที่ยอมรับ (ค้างไว้ก่อน)**: ป้ายลูกค้าที่วงเล็บสาขาไม่ครบ เช่น `(สำนักงานใหญ่` หรือ `สำนักงานใหญ่)` จะไม่ถูกเลือก (ไม่เติมวงเล็บให้) และถ้าไม่มีรายการอื่นที่ตรง จะไปเส้นทางเพิ่มลูกค้าใหม่ ผู้ใช้ให้ค้างไว้จัดการทีหลัง
+- **หมายเหตุรายการ Lost Data**: รายการ `Z1`–`Z17` (`... (Lost Data)`) ไม่ใช่ลูกค้าที่ใช้งานจริง (ค้นด้วยรหัสแล้วไม่มีผลตอบกลับจาก server) และชื่อไม่ตรงกับออเดอร์จึงไม่ถูกเลือก; `customer_code_from_label` แยกรหัสที่ขีดแรก จึงไม่จำเป็นต้องรองรับรหัสที่มีขีดอยู่ข้างใน
+
+### [ver5.x.x] - 2026-12-08 (ลูกค้าบุคคล (Personal) ไม่ถูกเขียน branchCode 00000; แก้ปุ่มเลือกรายการลูกค้าให้คลิกใน memberSearch; ข้ามการเปิดหน้าลูกค้าเมื่อชื่อ/สาขาถูกแล้ว)
+- **ปัญหา 1 (Personal)**: ออเดอร์สาขาย่อยที่คอลัมน์ `รหัสประจำสาขา` ว่าง (ลูกค้าบุคคล) ถูกมองเป็นสำนักงานใหญ่ เพราะ `find_branch("nan")` คืน `สำนักงานใหญ่` ทำให้ sync เขียน `branchCode = 00000` และบันทึก ทั้งที่ควรไม่แตะ branchCode
+- **ปัญหา 2 (เลือกรายการผิด)**: `select_cus_name_from_lis` หาชื่อที่ตรงได้ถูกต้อง แต่คลิกด้วย XPath แบบ absolute `/html/body/span/span/span[2]/ul/li[i+1]` ซึ่งไม่ใช่ list ของ `#select2-memberSearch-results` ทำให้วนลูป `No customer found` ไม่รู้จบ
+- **แก้**:
+  - `functions/customer_name.py` `expected_branch_code(branch_type, effective_branch, shopee_branch_code=None)`: สาขาย่อยที่รหัสประจำสาขาว่าง = Personal คืน `''` (ไม่ใช้ค่า fallback ของ `find_branch`)
+  - `autopage_MKII_ver5.x.x.py` `sync_selected_customer_record`: ส่งค่า `รหัสประจำสาขา` ของแถวออเดอร์เข้า `expected_branch_code`
+  - `autopage_MKII_ver5.x.x.py` `select_cus_name_from_lis`: คลิก li ด้วย `//ul[@id='select2-memberSearch-results']/li[i+1]` (3 จุด)
+  - `functions/customer_name.py` `selected_label_is_ok(label, desired_name, branch_type, effective_branch, shopee_branch_code)` (ใหม่): ตรวจ label หลังเลือกว่าชื่อหลักและวงเล็บสาขาตรงกับออเดอร์
+  - `autopage_MKII_ver5.x.x.py` `sync_selected_customer_record_safe`: ถ้า `selected_label_is_ok` เป็นจริง จะข้ามการเปิดหน้าลูกค้า (log `ข้ามการซิงก์หน้าลูกค้า`); ถ้าไม่จริงหรือเช็คไม่ได้ จะซิงก์ตามเดิม
+- **ข้อควรทราบ**: ออเดอร์ที่ถูกข้ามจะ **ไม่ตรวจ branchCode** โค้ดตรวจ branchCode ใน `sync_selected_customer_record` ยังคงอยู่ แต่ไม่ถูกเรียกสำหรับออเดอร์ที่ข้าม เป็นการตัดสินใจของผู้ใช้เพื่อความเร็ว และจะหาแหล่งข้อมูลสาขาอื่นมาแทนในภายหลัง
+- **เทสต์**: `tests/test_customer_hq_select.py` ผ่าน 33 เคส (รวม `TestPersonalCustomer`, `TestSelectedLabelSkip`, `TestResolverSaveLocator`); `tests/test_customer_edit_info.py` ผ่าน
+- **ยังไม่ได้ทำ**: ยังไม่ได้รันกับ SMCO จริงหลังการแก้รอบนี้; การทดสอบกับ SMCO จริงทั้ง 124 เลขผู้เสียภาษีทำได้เพียงบางส่วน (เคสที่ 1 `0105568237297` -> `C2606251124` ผ่านขั้นตอนเลือกและซิงก์แบบ dry-run โดยบล็อกการบันทึก); ยังไม่กดบันทึกลูกค้าใดบน 8989
+
+### [ver5.x.x] - 2026-12-08 (เลือกลูกค้า HQ ผิด + ซิงก์ชื่อ TH/EN และ branchCode หลังเลือกลูกค้า)
+- **ปัญหา**: ออเดอร์ 261203VPTRKQPT (ขอใบกำกับสำนักงานใหญ่) เคยเลือกลูกค้า `บริษัท เกษมกิจ จำกัด (โรงแรมเคปภูดู)` เพราะเส้นทาง HQ ของ `select_cus_name_from_lis` คลิกรายการแรกที่มีชื่อบางส่วนและไม่มี `สาขา+เลข 5 หลัก` ทำให้วงเล็บชื่อโรงแรมที่ไม่มีเลขสาขาผ่านไปได้ ลูกค้า `C2512101353` ยังมี Name TH/EN เป็น `บริษัท เกษมกิจ จำกัด ( สำนักงานใหญ่)` (มีช่องว่างในวงเล็บ) และ branchCode `00028` ทั้งที่สำนักงานใหญ่คือ `00000`
+- **แก้**:
+  - `functions/customer_name.py`: `is_hq_customer_match` / `is_hq_candidate` / `customer_core_key` (เส้นทาง HQ ต้องชื่อหลักตรงเป๊ะ และวงเล็บต้องเป็นสำนักงานใหญ่หรือไม่มีวงเล็บ); `fix_branch_label_spacing` (ตัดช่องว่างทั้งหมดในวงเล็บสาขา); `fix_branch_number_in_name` (เลขหลังคำว่า สาขา ในวงเล็บให้ตรงกับรหัสสาขาที่ออเดอร์ใช้จริง เฉพาะสาขาย่อยรหัส 5 หลักที่ไม่ใช่ 00000); `expected_branch_code` (รับค่า `tax_branch_num`: สำนักงานใหญ่ -> `00000`); `plan_customer_record_fix` (ตั้ง Name EN ให้เท่ากับ TH เสมอ)
+  - `autopage_MKII_ver5.x.x.py` `select_cus_name_from_lis`: เส้นทาง HQ ใช้ `is_hq_customer_match` แทน `not re.search(r"สาขา.*?\d{5}")`; เก็บ `desire_raw` ก่อนตัดคำ
+  - `autopage_MKII_ver5.x.x.py` `get_customer_name_ready`: หลังคลิกเลือกลูกค้าแล้วเรียก `sync_selected_customer_record_safe()` (ครอบ error, บันทึก `SYNCED` / `SYNC_FAILED`, สลับกลับ tab POS เสมอ)
+  - `sync_selected_customer_record` (ใหม่): เปิดหน้าลูกค้าด้วย `get_tabs` / `open_customer_edit_page` / `direct_to_customer_info` (path เดียวกับ `duplicated_cus_name_resolver`), กดแก้ไข, อ่าน `input[ng-model='storeModel.nameTh']` / `nameEn` / `input#branchCode`, คำนวณ changes แล้วบันทึกเฉพาะเมื่อมีค่าต่าง
+  - ปุ่มบันทึก: ใช้ relative locator `//div//a[@id='createButton' and @ng-click='save()']` ทั้งใน `sync_selected_customer_record` และ `duplicated_cus_name_resolver` (แทน absolute xpath ที่ชี้ไปยังลิงก์ที่ซ่อนอยู่)
+- **ลำดับความสำคัญ**: `tax_branch_num` เป็นค่าที่ออเดอร์ใช้จริง และอาจถูกทับด้วยหมายเหตุลูกค้า (`note_extractor`) ซึ่งเป็นค่าที่ลูกค้ากรอกล่าสุด ส่วนคอลัมน์ `รหัสประจำสาขา` ในตารางเป็นค่าเก่าที่ค้างไว้ จึงไม่ใช้คอลัมน์นี้โดยตรงกับ sync
+- **ข้อสำคัญ**: jev gate ของการเขียนข้อมูลลูกค้าอัตโนมัติได้ 0.23 ก่อนผู้ใช้ตัดสินใจให้ทำอัตโนมัติทุกออเดอร์ (ไม่เปลี่ยนเลขในชื่อในรอบนั้น); การเปลี่ยนเลขสาขาในชื่อได้ 0.79 แล้วแคบขอบเขตเป็น 0.95 ก่อนแก้; การใช้ `tax_branch_num` แทนคอลัมน์ค้างเก่าได้ 0.95
+- **เทสต์**: `tests/test_customer_hq_select.py` (fake driver; ไม่แตะ SMCO จริง) ผ่านทั้งหมด รวม `TestBeforeAfterReport` (ค่าคาดหวัง / ก่อนเปลี่ยน / หลังเปลี่ยน ของ 4 เคส sync) และ `TestResolverSaveLocator`; `tests/test_customer_edit_info.py` ผ่าน
+- **ยังไม่ได้ทำ**: ยังไม่ได้บันทึกค่าใดบน 8989 ยังไม่ได้ทดสอบ end-to-end ใน GUI กับ SMCO จริง; ทดสอบจริงกับ `C2512101353` ทำแบบกรอกค่าในฟอร์มเท่านั้น ยังไม่กดบันทึก
+- **ข้อควรทราบ**: กฎตัดช่องว่างในวงเล็บสาขาทำให้ `(สาขา 00006)` กลายเป็น `(สาขา00006)`; เลขสาขาที่อยู่นอกวงเล็บ (เช่น `(โรงแรม ...) สาขาที่ 00001`) ไม่ถูกเปลี่ยน; `note_extractor` ที่ทับ `tax_branch_num` เป็นพฤติกรรมที่ตั้งใจ
+
 ### [ver5.x.x] - 2026-12-01 (seller voucher ระดับออเดอร์: นับครั้งเดียว และไม่เดาว่าเป็นของ SKU ไหน)
 - [X] **[ออเดอร์หลาย SKU ที่มี seller voucher ระดับออเดอร์ถูกหักเข้า SKU สูงสุดโดยไม่มีหลักฐาน]**:
   - **เหตุผล**: voucher ระดับออเดอร์ไม่ได้ระบุว่าเป็นของ SKU ไหน กฎเดิมหักเข้า SKU ที่ยอดสูงสุด ทำให้ expected ของ CO6-011872 เป็น 16,340 แทน 16,390 (ออเดอร์ 261130KJW8AS4F)
