@@ -92,6 +92,35 @@
 
 ## 📦 3. ประวัติการแก้ไขแต่ละเวอร์ชัน (Changelog)
 
+### [ver5.x.x] - 2026-12-09 (Lazada: แยก ตำบล/อำเภอ/จังหวัด จากที่อยู่ก้อนเดียว ไทย/อังกฤษ; ป๊อปอัปแก้ที่อยู่/SKU เปิดไม่ได้)
+- **ปัญหา**: ออเดอร์ `1132257612440226` (ที่อยู่อังกฤษ `857/119 Moo 12 Nong Prue Banglamung Chonburi, 20150`) VAT ไม่พบข้อมูล แล้วตำบล/อำเภอ/จังหวัดว่าง บอทเดาตำบลจาก Google และข้ามการแก้ที่อยู่ลูกค้า
+- **สาเหตุ**: export ของ Lazada ไม่มีช่องตำบลเลย (`billingAddr2` ว่างทุกออเดอร์) และ 8 จาก 42 ออเดอร์ขอใบกำกับไม่มีอำเภอ/จังหวัด; `_split_lazada_address` ยัดที่อยู่เต็มลงช่อง `แขวง/ตำบล` เมื่อไม่มี `·` (GUI แสดงซ้ำ); ตัวหาตำบลเดิมเทียบชื่อไทยเท่านั้น
+- **แก้**:
+  - โมดูลใหม่ `functions/address_resolver.py` (`resolve_address_parts`): กรองตาราง Tambon ด้วยรหัสไปรษณีย์ แล้วจับชื่อตำบล/อำเภอ/จังหวัดทั้งไทยและอังกฤษ (normalize ช่องว่าง เช่น `Banglamung` = `Bang Lamung`) ตำบลที่ชื่อซ้ำอำเภอต้องมี ต./แขวง นำหน้าหรือปรากฏ 2 ครั้ง กำกวมคืน `None`
+  - `order_search` เรียก `_resolve_lazada_address_parts` เติมตำบล/อำเภอ/จังหวัดไทย และให้ GUI ใช้เฉพาะส่วนถนน/บ้านเลขที่
+  - `_split_lazada_address`: ไม่มี `·` ให้ตำบลว่าง แทนการยัดที่อยู่เต็ม
+  - `_address_seperator`: ถ้าลูปเดิมหาตำบลไม่เจอ (รวมกรณีอำเภอ/จังหวัดถูกเติมแล้วแต่ที่อยู่เป็นอังกฤษ) เทียบตารางก่อน ไม่ไป Google ไม่ขึ้น popup และไม่ตั้ง `is_random_subdistrict_used`
+  - `open_edit_address_popup` และ `_build_sku_fix_popup`: `CTkToplevel(self)` -> `CTkToplevel(self.root)` (เดิม `AttributeError: 'MyApp' object has no attribute 'tk'` ทุกครั้งที่กดปุ่ม)
+- **ผลกับไฟล์จริง** (อ่านอย่างเดียว): 22 จาก 24 ออเดอร์ที่ตำบลหรือจังหวัดว่างแยกได้; 2 ออเดอร์ (`1132478471317473`, `1132576892424198`) ไม่มีชื่อตำบลในข้อความ ยังไป Google + เตือนตามเดิม
+- **แก้ตามมา (street ตัดชื่อกลางข้อความ)**: `_remove_unprefixed` ไม่ตัดชื่อตำบล/อำเภอ/จังหวัดที่ไม่มีคำนำหน้า ถ้าชื่อนั้นติดกับคำข้างหน้าและยังมีที่อยู่ต่อท้าย (เป็นส่วนของชื่ออาคาร) ชื่อที่อยู่ท้ายสุดยังตัดเหมือนเดิม เทียบผลทั้ง 42 ออเดอร์ก่อน/หลัง: ตำบล/อำเภอ/จังหวัดไม่เปลี่ยน, street เปลี่ยน 3 ออเดอร์ ดีขึ้นทั้งหมด (`สำนักงานสรรพากรพื้นที่กรุงเทพมหานคร 3` เดิมเหลือ `สำนักงานสรรพากรพื้นที่ 3`; `คอนโดลุมพินีราษฎร์บูรณะ` เดิมเหลือ `คอนโดลุมพินี`) jev gate 0.92
+- **แก้ตามมา (`/` ค้างท้าย street)**: ที่อยู่แบบ `ถนน · ตำบล/ English` ตัดชื่อแล้วเหลือ ` /` ท้าย ตอนนี้ตัด `/` ที่หัว/ท้าย street ออก (`/` กลางข้อความ เช่น `8/282`, `24/7 coffee shop` ยังอยู่) เทียบ 42 ออเดอร์: street เปลี่ยน 16 ออเดอร์ ทุกรายการเปลี่ยนแค่ตัด ` /` ท้าย ตำบล/อำเภอ/จังหวัดไม่เปลี่ยน jev gate 0.94
+- **ข้อจำกัดที่รู้แล้ว ยังไม่แก้**: ลูปเดิมของ `_address_seperator` เลือกตำบลที่ชื่อซ้ำอำเภอผิดเมื่อข้อความมีชื่ออำเภอ (ไม่แตะเพราะเป็นเส้นทางของออเดอร์ที่ข้อมูลครบ); ไฟล์ `Laz.order.toship...xlsx` ที่สร้างก่อนแก้ยังว่างอยู่จนกว่าบอทเปิดออเดอร์หรือแปลงไฟล์ใหม่
+- **เทส**: `tests/test_address_resolver.py` (ใหม่) + Lazada/VAT เดิม: 59 เคสผ่าน; เทสไฟล์จริง (33 เคส) ผ่าน env `AUTOPAGE_LAZ_ORIGINAL`; ป๊อปอัปแก้ที่อยู่ทดสอบเปิดบน Tk ซ่อนหน้าต่างแล้ว ป๊อปอัป SKU ยังไม่ได้ทดสอบเปิดจริง
+- **jev gate**: resolver 0.90, `_split_lazada_address` 0.84, fallback ก่อน Google 0.93, ป๊อปอัป 0.71 (ต่ำกว่าเกณฑ์ ผู้ใช้สั่งแก้)
+
+### [ver5.x.x] - 2026-12-09 (VAT lookup ที่อยู่ไม่ครบ: ถอยไปใช้ที่อยู่จาก Excel, ไม่ cache, ไม่เลือกจังหวัดรายการแรกในขั้นแก้ไขที่อยู่)
+- **ปัญหา**: `get_vatinfo_data` เลือกเส้นทางด้วย `if bool(result) == False` เท่านั้น ผล VAT ที่ตอบกลับมา (truthy) แต่ `provnam`/`ampnam`/`tamnam` ว่าง จึงถูกใช้เป็นที่อยู่ ทำให้ `province`/`district`/`sub_district` ที่ส่งให้ dropdown เป็นค่าว่าง ตั้ง dropdown ไม่ได้
+- **แก้**:
+  - `functions/lazada_data.py`: `remember_tax_info(cache, tax_num, tax_info)` (ใหม่) เก็บลง cache เฉพาะผลที่ `source == 'vatinfo'` และที่อยู่ครบ; ค่าคงที่ `TAX_INFO_SOURCE_VAT` / `TAX_INFO_SOURCE_EXCEL`
+  - `autopage_MKII_ver5.x.x.py` `get_vatinfo_data`: เงื่อนไขเลือกเส้นทางเปลี่ยนเป็น `if not is_complete_tax_address(result)` ผล VAT ที่ที่อยู่ไม่ครบจึงถอยไปใช้ `manual_result_strcuture` (ที่อยู่จาก Excel) เหมือนกรณีหาไม่เจอ; ติด key `source` ให้ผลลัพธ์ทั้งสองเส้นทาง
+  - `autopage_MKII_ver5.x.x.py` `addCustomer('tax_laz')`: ใช้ `remember_tax_info` แทนการเช็ค `is_complete_tax_address` ตรงๆ ผลที่มาจาก Excel fallback จึงไม่ถูก cache ใต้เลขผู้เสียภาษี (เดิมถ้าที่อยู่ Excel ครบจะถูก cache แล้วรั่วไปออเดอร์ถัดไปที่เลขเดียวกัน)
+  - `autopage_MKII_ver5.x.x.py` `_fill_address_revision_form`: บล็อกจังหวัดข้ามการ click/พิมพ์/ENTER เมื่อค่าว่าง (`is_blank_search_value`) พร้อม `logger.warning` เดิมพิมพ์ว่างแล้วกด ENTER จะได้จังหวัดรายการแรกของ dropdown (ปิดงานค้างจาก changelog 2026-12-04)
+- **ชื่อจดทะเบียนยังใช้ของ VAT**: เมื่อ VAT ตอบชื่อมาแต่ที่อยู่ไม่ครบ จะทิ้งแต่ที่อยู่ ชื่อยังใช้ของ VAT และยังผ่านการเติมช่องว่างหลัง `บริษัท`/`ห้างหุ้นส่วนจำกัด` ตามเดิม (ย้ายบล็อกนั้นออกมาคุมด้วย `if vat_name:`) กรณี VAT ไม่ตอบอะไรเลยพฤติกรรมไม่เปลี่ยน
+- **ไม่แตะ**: `select_li_from_dropdown`, dropdown ของเส้นทางเพิ่มลูกค้าใหม่, การเลือกรหัสไปรษณีย์, การเลือกลูกค้า และเส้นทางกดบันทึก; บล็อกอำเภอ/ตำบลในขั้นแก้ไขที่อยู่ไม่ถูกครอบ เพราะผ่าน `select_li_from_dropdown` ที่ raise `AddressDropdownNoMatchError` อยู่แล้ว ครอบเพิ่มจะลบเส้นทาง fail ของ auto invoice
+- **ข้อสำคัญ**: jev gate ของการแก้นี้ได้ 0.42 → 0.65 → 0.52 บนคำถามรวม (safe และคงพฤติกรรมเดิม) ซึ่งเป็นคำถามแบบ compound ที่ AGENTS.md ระบุว่าไม่ควรถาม jev; คำถามที่แยกเป็นข้อเดียวได้ 0.96 (ปิดบั๊ก), 0.91 (ผล VAT ที่ครบพฤติกรรมเดิม), 0.09 (cache รั่ว) และข้อ 0.47 (ลบเส้นทาง error เดิมหรือไม่) ยืนยันด้วยการอ่านโค้ดว่าไม่ลบ
+- **เทสต์**: `tests/test_vat_address_fallback.py` (ใหม่, 14 เคส), `tests/test_lazada_data.py` (7 เคส), `tests/test_lazada_address_guards.py` (7 เคส) รวม 28 เคส OK; `py_compile` OK (SyntaxWarning `break`/`continue` ใน `finally` ที่บรรทัด ~7745 มีอยู่ก่อนแล้ว ไม่ใช่จากการแก้นี้); ตรวจคุณภาพเทสต์ด้วยการใส่บั๊กกลับ 3 แบบ (cache ผล Excel, cache ตำบลว่าง, นับช่องว่างเป็นมีค่า) เทสต์จับได้ทั้ง 3 แบบ
+- **ยังไม่ได้ทำ**: ยังไม่ได้ทดสอบ end-to-end ใน GUI กับ SMCO จริง; ยังไม่มีเลขผู้เสียภาษีตัวอย่างที่ VAT ตอบที่อยู่ไม่ครบมายืนยันบนหน้าจอจริง; การเลือกเส้นทางใน `get_vatinfo_data` เองยังไม่มีเทสต์อัตโนมัติ (ต้องใช้ Tk/DataFrame) ตรวจด้วยการอ่าน diff เท่านั้น
+
 ### [ver5.x.x] - 2026-12-09 (ซิงก์ลูกค้าไม่เคยทำงานจริง: อ่านรหัสจาก dropdown ที่มีเครื่องหมาย ×)
 - **ปัญหา**: textContent ของ `#select2-memberSearch-container` เริ่มด้วยปุ่มลบ `×` (`select2-selection__clear`) เช่น `×cx200600023450-...` แต่ `sync_selected_customer_record_safe` ใช้ `re.match(r'\s*(C\w+)-')` ซึ่งไม่ match ทำให้ log ขึ้น `sync customer record skipped` ทุกออเดอร์ (พบจากออเดอร์ `261202RKWJEYWP`) ผลคือการซิงก์ชื่อ/branchCode ไม่เคยทำงานจริง
 - **แก้**: `functions/customer_name.py` `customer_code_from_label(label)` (ใหม่) ใช้ `re.search(r'^\s*\W*([A-Za-z][A-Za-z0-9]*)-')` รองรับรหัสทุกรูปแบบ (เช่น `C2606251124`, `C000002`, `cx200600023450`, `CX...`) และ `×` นำหน้า; `selected_label_is_ok` ตัด prefix รหัสด้วย pattern เดียวกัน; `autopage_MKII_ver5.x.x.py` `sync_selected_customer_record_safe` ใช้ helper นี้แทน regex เดิม
@@ -128,6 +157,49 @@
 - **เทสต์**: `tests/test_customer_hq_select.py` (fake driver; ไม่แตะ SMCO จริง) ผ่านทั้งหมด รวม `TestBeforeAfterReport` (ค่าคาดหวัง / ก่อนเปลี่ยน / หลังเปลี่ยน ของ 4 เคส sync) และ `TestResolverSaveLocator`; `tests/test_customer_edit_info.py` ผ่าน
 - **ยังไม่ได้ทำ**: ยังไม่ได้บันทึกค่าใดบน 8989 ยังไม่ได้ทดสอบ end-to-end ใน GUI กับ SMCO จริง; ทดสอบจริงกับ `C2512101353` ทำแบบกรอกค่าในฟอร์มเท่านั้น ยังไม่กดบันทึก
 - **ข้อควรทราบ**: กฎตัดช่องว่างในวงเล็บสาขาทำให้ `(สาขา 00006)` กลายเป็น `(สาขา00006)`; เลขสาขาที่อยู่นอกวงเล็บ (เช่น `(โรงแรม ...) สาขาที่ 00001`) ไม่ถูกเปลี่ยน; `note_extractor` ที่ทับ `tax_branch_num` เป็นพฤติกรรมที่ตั้งใจ
+
+### [ver5.x.x] - 2026-12-04 (แก้ที่อยู่ลูกค้า Lazada: ไม่ cache ค่าว่าง VAT, ไม่เลือกรายการแรกเมื่อค่าที่จะเลือกว่าง)
+- **ปัญหา**: ค่าตำบล/อำเภอว่างทำให้ `Typed ''` แล้วกด ENTER เลือกรายการแรกใน dropdown ค่า VAT ที่ได้จากเส้นทาง fallback ถูก cache ไว้ใน `self.tax_info` จึงใช้ค่าว่างซ้ำกับออเดอร์ถัดไปที่เลขผู้เสียภาษีเดียวกัน
+- **แก้**:
+  - `addCustomer('tax_laz')`: cache ผล VAT เฉพาะเมื่อจังหวัด/อำเภอ/ตำบลครบ (`is_complete_tax_address`)
+  - `select_li_from_dropdown`: ถ้าค่าที่จะเลือกว่าง จะ raise `AddressDropdownNoMatchError` ก่อนพิมพ์หรือกด ENTER (`is_blank_search_value`) ออเดอร์ auto invoice จะหยุดผ่านเส้นทาง error เดิม
+  - `get_res_vatinfo`: ตั้งค่าเริ่มต้น `status` และ `output` ก่อน loop กัน NameError/UnboundLocalError
+- **ข้อควรทราบ**: เลขผู้เสียภาษี `0833555001488` ที่ทดสอบได้ผล VAT ครบ (ภูเก็ต/เมืองภูเก็ต/วิชิต/83000) จึงไม่ได้รับผลจากการแก้นี้
+- **ข้อสำคัญ**: jev gate ของการแก้นี้ได้ 0.81 (ผ่านเกณฑ์)
+- **เทสต์**: `tests/test_lazada_address_guards.py` (7 เคส) และชุด test ที่เกี่ยวข้องผ่านทั้งหมด
+- **ยังไม่ได้ทำ**: ทดสอบ end-to-end ใน GUI กับ SMCO จริง; เส้นทางจังหวัดในขั้นแก้ไขที่อยู่ยังกดกรอกตรงๆ โดยไม่ผ่าน `select_li_from_dropdown` (แยกเป็นงานถัดไป)
+
+### [ver5.x.x] - 2026-12-04 (Lazada รหัสไปรษณีย์กลายเป็น '10330.0': ใช้ billingPostCode และ helper normalize_postcode)
+- **ปัญหา**: `group_by_order` อ่าน `billingAddr5` ซึ่งมีค่าว่าง ทำให้ pandas อ่านเป็น float แล้ว `astype(str)` ได้ `10330.0` จึงไม่ตรงกับตัวเลือกใน dropdown ของ SMCO. ไฟล์ตัวอย่างยืนยัน: `billingAddr5` ว่าง 472 จาก 1,890 แถว ส่วน `billingPostCode` เป็นจำนวนเต็มครบทุกแถว และตรงกับ `billingAddr5` ทุกแถวที่มีค่า
+- **แก้**:
+  - `functions/lazada_data.py` (ใหม่): `normalize_postcode(value)` คืนข้อความรหัสไปรษณีย์ (ค่าว่างคืน `''`, `10330.0` -> `10330`)
+  - `autopage_MKII_ver5.x.x.py` `group_by_order`: ใช้ `billingPostCode` เป็นรหัสไปรษณีย์ของ Lazada (ถ้าไม่มีคอลัมน์นี้จึงใช้ `billingAddr5` เดิม)
+- **ผลต่อพฤติกรรม**: แถวที่ `billingAddr5` ว่างแต่ `billingPostCode` มีค่า (472 แถวในไฟล์ตัวอย่าง) จะได้รหัสไปรษณีย์แล้ว การหาตำบลและการเลือกรหัสใน dropdown ของ SMCO จะทำงานในแถวเหล่านี้ และในโหมดออกใบกำกับอัตโนมัติ ถ้ารหัสไม่มีใน dropdown กระบวนการจะหยุด ผู้ใช้ต้องจัดการเอง (ติดต่อลูกค้าหรือแจ้งฝั่ง DB ให้เพิ่มที่อยู่)
+- **ข้อสำคัญ**: jev gate ให้ 0.63 (ต่ำกว่าเกณฑ์ 0.80) ผู้ใช้ยืนยันรับผลข้างต้นแล้วจึงแก้
+- **เทสต์**: `tests/test_lazada_data.py` (7 เคส) และ `tests/test_customer_name.py` ผ่านทั้งหมด (16 เคส) จำลองขั้นตอนบนไฟล์ตัวอย่าง: 1,177 ออเดอร์ ไม่มี `.0` และไม่มีค่าว่าง
+- **ยังไม่ได้ทำ**: ทดสอบ end-to-end ใน GUI กับ SMCO จริง; `billingPhone` และ `taxCode` ยังใช้ `astype(str)` แบบเดิม (ไฟล์ตัวอย่างนี้ไม่มีค่าว่างในสองคอลัมน์นี้)
+
+### [ver5.x.x] - 2026-12-04 (แยกสูตรชื่อลูกค้าเป็น helper ตาม marketplace; Lazada ไม่แปลชื่อ)
+- **เหตุผล**: สูตรชื่อลูกค้าอยู่ inline ในไฟล์หลัก ทดสอบยาก และ Lazada ต่างจาก Shopee (template กลาง). คอลัมน์ `ชื่อผู้ใช้ (ผู้ซื้อ)` แปลไม่ได้แล้ว ส่วน `ชื่อ` มีทั้งไทยและสากลและ NLP ไทยใน SMCO เลือกลูกค้าได้แม่นขึ้น
+- **แก้**:
+  - `functions/customer_name.py` (ใหม่): `build_customer_name(marketplace, data, masked_name, masked_tel, translate_fn)` และ `skip_translation_for(marketplace)`
+  - SHOPEE: พฤติกรรมเดิมทุกประการ (แปล `ชื่อ`; ถ้าพังต่อด้วย `ชื่อผู้ใช้ (ผู้ซื้อ)` + ชื่อ mask + เบอร์)
+  - LAZADA: ใช้เฉพาะ `ชื่อ` (ตัดช่องว่างเกินและ zero-width space) ไม่แปล ไม่ fallback ไป `ชื่อผู้ใช้ (ผู้ซื้อ)` ค่าที่ไม่ใช่ string คืนค่าว่าง
+  - `autopage_MKII_ver5.x.x.py`: บล็อก inline แทนด้วยการเรียก helper; `cus_name_simplifyer` ข้าม translator เมื่อเป็น LAZADA
+- **เทสต์**: `tests/test_customer_name.py` (9 เคส: Shopee เดิม, fallback, Lazada ไม่แปล/ไม่ใช้ username/ค่า NaN, skip เฉพาะ Lazada). รัน `test_customer_name`, `test_name_translator`, `test_tax_name_formatting` ผ่านทั้งหมด (21 เคส)
+- **ยังไม่ได้ทำ**: ทดสอบ end-to-end ใน GUI กับออเดอร์ Lazada จริง; `cus_name_simplifyer` ยังกรองอักขระที่ไม่ใช่ ASCII/ไทยเหมือนเดิม ต้องยืนยันว่าชื่อที่เป็นภาษาอื่นยังเลือกใน SMCO ได้
+
+### [ver5.x.x] - 2026-12-04 (issue #7: กดปุ่มเขียวซ้ำหลัง popup ไม่มีเลขบิลต้อง verify ก่อน — strict mode เฉพาะ dev)
+
+- **ปัญหา** (UAT order `1131227000709899`, เป้า 1081 / POS รวม 1080): `#ripCash00` มี `ng-blur` (`calPayment`) ที่เขียนยอด POS ทับตอน Selenium click ทำให้ช่องเสียโฟกัส และใน `final_popup_handler` กรณี popup ไม่มีเลขบิล บอทกด OK แล้วกด `#btnPayment` ซ้ำโดยไม่ verify
+- **แก้** (`functions/pos/payment_handler.py`):
+  - `POSPaymentHandler(bot, strict_green_button=False)` ค่าเริ่มต้นคงพฤติกรรมเดิม (ไฟล์ LITE ที่ deploy แล้วใช้ `POSPaymentHandler` ตัวเดียวกัน จึงไม่เปลี่ยน)
+  - `autopage_MKII_ver5.x.x.py` เปิด `strict_green_button=True`: กดซ้ำผ่าน `_verified_green_retry()` ซึ่ง verify หน้าท้ายก่อนทุกครั้ง กดเฉพาะเมื่อ `all_ok` และแจ้ง GUI พร้อมชื่อช่องที่ไม่ผ่านเมื่อไม่กด
+- **ยังไม่ได้ทำ**:
+  - `verify_final_page_elements` ยังใช้ Change = 0 เป็นเงื่อนไข (เข้มกว่า ADR-0001 ตัวอักษร จึงคงไว้; ต้องตัดสินเรื่องนิยามกับ ADR)
+  - issue #6 (`sale_price` ของแถวใหม่ใน `record_pos_cart_summary_to_excel` ควรเป็นราคาออเดอร์) ยังไม่แก้ เพราะเปลี่ยนการจับคู่แถวและยังไม่ผ่านเกณฑ์ jev
+  - การกดเขียวด้วยเมาส์ของคนบนหน้าเว็บ บอทควบคุมไม่ได้
+- **ทดสอบ**: `tests/test_final_page_validator.py` คลาส `TestGreenButtonRetryGuard` 5 เคส (Receive 1080 หลัง blur, Change 1.00 ค้าง, ปุ่มซ่อน, ตรงเป้า 1081 กดหนึ่งครั้ง, ค่าเริ่มต้นยังกดซ้ำแบบเดิม) รันจาก root ผ่าน 30/30 ในไฟล์นี้
 
 ### [ver5.x.x] - 2026-12-01 (seller voucher ระดับออเดอร์: นับครั้งเดียว และไม่เดาว่าเป็นของ SKU ไหน)
 - [X] **[ออเดอร์หลาย SKU ที่มี seller voucher ระดับออเดอร์ถูกหักเข้า SKU สูงสุดโดยไม่มีหลักฐาน]**:

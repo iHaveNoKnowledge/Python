@@ -24,12 +24,15 @@ class POSPaymentHandler:
     - Handling and validating the Final Success / Error Popup (swal2) and triggering receipt print & Excel updates
     """
 
-    def __init__(self, bot: Any):
+    def __init__(self, bot: Any, strict_green_button: bool = False):
         self.bot = bot
         self.app = bot.app
         self.driver = bot.driver
         self.wait50 = bot.wait50
         self.last_page: Optional[WebElement] = None
+        # True (เปิดใน dev เท่านั้น): popup ที่ไม่มีเลขบิลจะกดปุ่มเขียวซ้ำหลัง verify ผ่านเท่านั้น (ดู _verified_green_retry)
+        # False (ค่าเดิม): พฤติกรรมเดิมของไฟล์ที่ deploy แล้ว (LITE) ไม่เปลี่ยน
+        self.strict_green_button = bool(strict_green_button)
 
     @property
     def cus_order(self) -> str:
@@ -893,16 +896,20 @@ class POSPaymentHandler:
                             time.sleep(0.75)
 
                             # 2. กดปุ่มเขียว (#btnPayment) อีกครั้งเพื่อจบ Order
-                            btn_payment = self.driver.find_element(
-                                By.XPATH, "//div[contains(@class,'wrimagecard')]//a[@id='btnPayment']")
-                            self.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn_payment)
-                            time.sleep(0.2)
-                            try:
-                                btn_payment.click()
-                                print("Re-clicked btnPayment successfully (Standard click)")
-                            except Exception:
-                                self.driver.execute_script("arguments[0].click();", btn_payment)
-                                print("Re-clicked btnPayment successfully (JS click)")
+                            if self.strict_green_button:
+                                # dev: ต้อง verify ก่อนทุกครั้ง ห้ามกดซ้ำแบบไม่ตรวจ (เดิมกดซ้ำโดยไม่ verify -> ripCash00 blur เขียนยอด POS ทับ)
+                                self._verified_green_retry()
+                            else:
+                                btn_payment = self.driver.find_element(
+                                    By.XPATH, "//div[contains(@class,'wrimagecard')]//a[@id='btnPayment']")
+                                self.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn_payment)
+                                time.sleep(0.2)
+                                try:
+                                    btn_payment.click()
+                                    print("Re-clicked btnPayment successfully (Standard click)")
+                                except Exception:
+                                    self.driver.execute_script("arguments[0].click();", btn_payment)
+                                    print("Re-clicked btnPayment successfully (JS click)")
                             time.sleep(0.5)
                         except Exception as pop_err:
                             print(f"Error handling non-invoice popup or re-clicking green button: {pop_err}")
@@ -943,6 +950,42 @@ class POSPaymentHandler:
                     time.sleep(1)
             else:
                 continue
+
+    def _verified_green_retry(self) -> bool:
+        """กดปุ่มเขียว (#btnPayment) ซ้ำหลัง popup ที่ไม่มีเลขบิล โดย verify หน้าท้ายก่อนทุกครั้ง
+
+        ใช้เมื่อ self.strict_green_button=True (dev เท่านั้น)
+        - ถ้า verify ไม่ผ่าน (เช่น ripCash00=1080 ทั้งที่เป้า 1081 หลัง onblur, หรือ Change ยังไม่ 0) จะไม่กด และแจ้งใน GUI
+        - เหตุผลที่ต้องกดหลัง verify: Selenium click ทำให้ช่องเสียโฟกัส -> calPayment เขียนยอด POS ทับ
+          เมื่อ verify ผ่าน (cash == เป้า และ Change == 0) ยอด POS เท่ากับเป้าอยู่แล้ว การ blur จึงไม่เปลี่ยนค่า
+        คืน True เมื่อกดแล้ว, False เมื่อไม่กด
+        """
+        verification = self.verify_final_page_elements(
+            expected_po=self.cus_order,
+            expected_cus_name=None,  # ใช้ค่าเดียวกับ default ของ verify (app.cus_name)
+            expected_price=None,     # ใช้ app.final_price
+        )
+        if not verification.get("all_ok", False):
+            failed_fields = [
+                k for k, v in verification.items() if k != "all_ok" and not v.get("ok", False)
+            ]
+            msg = f"⛔ ไม่กดปุ่มเขียวซ้ำ: หน้าท้ายยังไม่ตรงกับเป้า {failed_fields}"
+            print(msg)
+            self.app.update_log(msg)
+            logger.error(f"Order: {self.cus_order} - {msg}")
+            return False
+
+        btn_payment = self.driver.find_element(
+            By.XPATH, "//div[contains(@class,'wrimagecard')]//a[@id='btnPayment']")
+        self.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn_payment)
+        time.sleep(0.2)
+        try:
+            btn_payment.click()
+            print("Re-clicked btnPayment after verification (Standard click)")
+        except Exception:
+            self.driver.execute_script("arguments[0].click();", btn_payment)
+            print("Re-clicked btnPayment after verification (JS click)")
+        return True
 
     def return_to_first_page(self) -> None:
         """

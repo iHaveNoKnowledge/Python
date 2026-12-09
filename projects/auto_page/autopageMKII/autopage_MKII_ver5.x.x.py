@@ -47,6 +47,10 @@ from functions.name_translator import translate_name
 from functions.customer_name import (build_customer_name, skip_translation_for, is_hq_customer_match,
                                      expected_branch_code, plan_customer_record_fix, selected_label_is_ok,
                                      customer_code_from_label)
+from functions.lazada_data import (normalize_postcode, is_blank_search_value,
+                                   is_complete_tax_address, remember_tax_info,
+                                   TAX_INFO_SOURCE_VAT, TAX_INFO_SOURCE_EXCEL)
+from functions.address_resolver import resolve_address_parts
 from loguru import logger
 from openpyxl import load_workbook
 try:
@@ -1864,7 +1868,7 @@ class MyApp:
         self.cus_tax_name_lazada.set("")
 
     def open_edit_address_popup(self):
-        popup = CTkToplevel(self)
+        popup = CTkToplevel(self.root)
         popup.title("แก้ไขข้อมูลลูกค้า / ที่อยู่")
         popup.geometry("520x430")
         popup.attributes('-topmost', True)
@@ -2289,6 +2293,10 @@ class MyApp:
 
     def group_by_order(self, file_input, dtype):
         df = pd.read_excel(file_input, dtype=dtype)
+        # * รหัสไปรษณีย์ใช้ billingPostCode (จำนวนเต็มครบทุกแถว) แทน billingAddr5
+        # * ที่เป็น float และมีค่าว่าง ทำให้ได้ '10330.0' เมื่อแปลงเป็นข้อความ
+        if 'billingPostCode' in df.columns:
+            df['billingAddr5'] = df['billingPostCode'].map(normalize_postcode)
         #! สำคัญมาก ถ้าอยากให้ nan หาย เอา dfมาใช้ method fillna('', inplace=True) "//การใช้ Inplace ทำให้แก้ ที่ df โดยตรงโดยไม่ต้องเก็บค่าใหม่
         # df.fillna('', inplace=True)
 
@@ -2478,9 +2486,14 @@ class MyApp:
 
     @staticmethod
     def _split_lazada_address(row):
-        """แยก address โดย U+00B7 (·) และลบชื่อบริษัท/สาขาออก"""
+        """แยก address โดย U+00B7 (·) และลบชื่อบริษัท/สาขาออก
+
+        ไม่มี · = Lazada ไม่ได้ส่งตำบลแยกช่องมาให้ ปล่อยช่องตำบลว่าง (NaN) ไว้
+        ของเดิมยัดที่อยู่เต็มลงช่องตำบล ทำให้ GUI ต่อที่อยู่ซ้ำสองรอบ
+        และทำให้เส้นทางเติมตำบล/อำเภอ/จังหวัดใน order_search ไม่ทำงาน
+        """
         addr = str(row['รายละเอียดที่อยู่'])
-        extracted_sub_district = row['billingAddr']
+        extracted_sub_district = float('nan')
 
         if '\u00B7' in addr:
             parts = addr.split('\u00B7')
@@ -2603,6 +2616,93 @@ class MyApp:
                 print(f"Google search error: {e}")
 
         return row[subdistrict_key]
+
+    def _ensure_address_df(self):
+        """โหลดตารางตำบล (Addresscleaner_TambonData) แบบ lazy ครั้งเดียว อ่านอย่างเดียว"""
+        if getattr(self, 'address_df', None) is None:
+            try:
+                address_data_path = resource_path(
+                    'assets/tables/Addresscleaner_TambonData.xlsx')
+                self.address_df = pd.read_excel(address_data_path, dtype=str)
+                print("Lazy-loaded TambonData successfully.")
+            except Exception as e:
+                print(f"Error loading TambonData: {e}")
+                self.address_df = pd.DataFrame()
+        return self.address_df
+
+    def _save_lazada_dataframe(self, reason=''):
+        """เขียน data_frame กลับไฟล์ผลลัพธ์ของ Lazada เพื่อใช้เป็น cache รอบถัดไป
+
+        เขียนเฉพาะไฟล์ผลลัพธ์ที่ตัวแปลงสร้างไว้ (lazada_output_path) ไม่แตะตารางข้อมูลจริง
+        """
+        try:
+            excel_file_path = getattr(
+                self, 'lazada_output_path', '') or "output_test.xlsx"
+            self.data_frame.to_excel(
+                excel_file_path, index=False, na_rep="", engine="openpyxl")
+            print(f"Saved updated dataframe {reason}to {excel_file_path}")
+        except Exception as write_err:
+            print(
+                f"Warning: Could not save updated dataframe to excel: {write_err}")
+
+    def _resolve_lazada_address_parts(self):
+        """เติม ตำบล/อำเภอ/จังหวัด ให้ออเดอร์ Lazada ที่ไม่ได้ส่งอำเภอหรือจังหวัดมาให้
+
+        ทำงานเฉพาะเมื่อ 'เขต/อำเภอ.1' หรือ 'จังหวัด.1' ว่าง ออเดอร์ที่ Lazada ส่งมาครบ
+        จะไม่ถูกแตะ (เส้นทางเดิมที่ใช้ได้อยู่แล้ว)
+
+        เมื่อหาได้ จะเขียนชื่อไทยทั้งสามระดับลง nondistortedData และ data_frame พร้อมกัน
+        และแทน 'รายละเอียดที่อยู่' ด้วย street เพื่อให้ GUI ไม่ต่อที่อยู่ซ้ำ
+
+        คืน True เมื่อเติมค่าให้แล้ว
+        """
+        def clean(value):
+            text = str(value or '').strip()
+            return '' if text.lower() == 'nan' else text
+
+        district = clean(self.nondistortedData.get('เขต/อำเภอ.1', ''))
+        province = clean(self.nondistortedData.get('จังหวัด.1', ''))
+        if district and province:
+            return False
+
+        full_address = clean(self.nondistortedData.get(
+            'ที่อยู่สำหรับออกใบกำกับภาษีแบบเต็มรูป', ''))
+        if not full_address:
+            return False
+
+        postcode = normalize_postcode(
+            self.nondistortedData.get('รหัสไปรษณีย์.1', ''))
+        resolved = resolve_address_parts(
+            full_address, postcode, self._ensure_address_df(),
+            district_hint=district, province_hint=province)
+        if not resolved:
+            print(f"แยกตำบล/อำเภอ/จังหวัดจากที่อยู่ไม่ได้ (order {self.order}): {full_address}")
+            return False
+
+        print(f"แยกที่อยู่ออเดอร์ {self.order} ได้: ต.{resolved['tambon_th']} "
+              f"อ.{resolved['district_th']} จ.{resolved['province_th']} {resolved['postcode']}")
+
+        filled = {
+            'แขวง/ตำบล': resolved['tambon_th'],
+            'เขต/อำเภอ.1': resolved['district_th'],
+            'จังหวัด.1': resolved['province_th'],
+            'รายละเอียดที่อยู่': resolved['street'] or full_address,
+        }
+        if not postcode and resolved['postcode']:
+            filled['รหัสไปรษณีย์.1'] = resolved['postcode']
+
+        for column, value in filled.items():
+            self.nondistortedData[column] = value
+            try:
+                self.data_frame.loc[self.target_row, column] = value
+            except Exception as frame_err:
+                print(f"Warning: Could not update {column} in dataframe: {frame_err}")
+
+        # * ที่อยู่ที่ GUI ใช้แสดง ต้องเป็น street ไม่ใช่ก้อนเดิมที่มีตำบล/อำเภอ/จังหวัดอยู่ด้วย
+        self.address = filled['รายละเอียดที่อยู่']
+        self.subdistrict_cache[str(self.order).strip()] = resolved['tambon_th']
+        self._save_lazada_dataframe('with resolved address parts ')
+        return True
 
     @staticmethod
     def _remove_redundant_keywords(row):
@@ -3030,8 +3130,11 @@ class MyApp:
 
     def cus_name_simplifyer(self, name):
         if name:
-            self.cus_name.set(self.translator(
-                re.sub(r'\s{2,}', " ", name.strip().replace('\u200b', ''))))
+            normalized = re.sub(r'\s{2,}', " ", name.strip().replace('\u200b', ''))
+            # LAZADA ไม่แปลภาษา (ดู functions/customer_name.py)
+            if not skip_translation_for(self.marketplace_target.get()):
+                normalized = self.translator(normalized)
+            self.cus_name.set(normalized)
 
             # *  ตัดพวก non-ASCII values (คงอักขระ ASCII ทั้งหมดรวม \x26 '&' ไว้)
             self.cus_name.set(
@@ -3254,18 +3357,10 @@ class MyApp:
                 self.root.after(0, lambda items=self.items: self.order_display_manager.create_data_rows(items))
 
                 # * ชื่อที่ต้องออกใบกำกับ
-                try:
-                    # * ต้องใช้ translator เพราะ ในระบบ รับได้แค่ ภาษา "ไทย" กับ "อังกฤษเท่านั้น" ใช่แล้วฉันเคยเจอ เกาหลี ญี่ปุ่น แม้แต่ อิโมจิก็เคยเจอมาแล้ว พวกนี้ web ที่รับ input รับภาษาเหล่านี้ไม่ได้เลย
-                    self.cus_name.set(self.translator(
-                        re.sub(
-                            r'\s{2,}', " ", self.nondistortedData['ชื่อ'].strip().replace(
-                                '\u200b', ''))))
-                except:
-                    # * ถ้าชื่อมันว่างมันจะ strip()
-                    self.cus_name.set(
-                        re.sub(
-                            r"[\(\)]", "", self.nondistortedData['ชื่อผู้ใช้ (ผู้ซื้อ)'] + " " + self.cus_masked_name +
-                            " " + self.cus_masked_tel))
+                # * สูตรชื่อลูกค้าแยกตาม marketplace อยู่ใน functions/customer_name.py
+                self.cus_name.set(build_customer_name(
+                    self.marketplace_target.get(), self.nondistortedData,
+                    self.cus_masked_name, self.cus_masked_tel, self.translator))
 
                 self.cus_name_simplifyer(self.cus_name.get())
 
@@ -3398,6 +3493,9 @@ class MyApp:
 
                 # ? แบบที่2 ไม่แบ่ง Channel
                 if self.marketplace_target.get() == 'LAZADA':
+                    # * ออเดอร์ที่ Lazada ไม่ได้ส่งอำเภอ/จังหวัดมาให้ ต้องแยกจากที่อยู่ก้อนเดียวก่อน
+                    self._resolve_lazada_address_parts()
+
                     # ตรวจสอบและเติมตำบลเฉพาะออเดอร์ที่ยังไม่มี (Lazy & On-Demand)
                     current_subdist = str(
                         self.nondistortedData.get('แขวง/ตำบล', '')).strip()
@@ -3414,19 +3512,8 @@ class MyApp:
                         else:
                             print(
                                 f"Subdistrict for order {self.order} is missing. Filling...")
-                            if not hasattr(self, 'address_df') or self.address_df is None:
-                                try:
-                                    address_data_path = resource_path(
-                                        'assets/tables/Addresscleaner_TambonData.xlsx')
-                                    self.address_df = pd.read_excel(
-                                        address_data_path, dtype=str)
-                                    print("Lazy-loaded TambonData successfully.")
-                                except Exception as e:
-                                    print(f"Error loading TambonData: {e}")
-                                    self.address_df = pd.DataFrame()
-
                             filled_subdist = self._fill_missing_subdistrict(
-                                self.nondistortedData, self.address_df)
+                                self.nondistortedData, self._ensure_address_df())
                             if filled_subdist:
                                 print(
                                     f"Computed subdistrict for order {self.order}: {filled_subdist}")
@@ -3435,15 +3522,8 @@ class MyApp:
                                                     'แขวง/ตำบล'] = filled_subdist
                                 self.subdistrict_cache[order_num_str] = filled_subdist
                                 # บันทึกความเปลี่ยนแปลงลงในไฟล์ cache
-                                try:
-                                    excel_file_path = getattr(self, 'lazada_output_path', '') or "output_test.xlsx"
-                                    self.data_frame.to_excel(
-                                        excel_file_path, index=False, na_rep="", engine="openpyxl")
-                                    print(
-                                        f"Saved updated dataframe with filled subdistrict to {excel_file_path}")
-                                except Exception as write_err:
-                                    print(
-                                        f"Warning: Could not save updated dataframe to excel: {write_err}")
+                                self._save_lazada_dataframe(
+                                    'with filled subdistrict ')
 
                     self.cleaned_address = f"""{self.get_pure_address(self.clean_address(self.address))} {self.nondistortedData['แขวง/ตำบล']} {
                         self.nondistortedData['เขต/อำเภอ.1']} {self.nondistortedData['จังหวัด.1']} {self.nondistortedData['รหัสไปรษณีย์.1']}"""
@@ -4055,7 +4135,7 @@ class MyApp:
     def _build_sku_fix_popup(self, order: str, bad_sku: str, reason: str) -> dict:
         result = {"fix": False, "new_value": "", "scope": "order"}
 
-        popup = CTkToplevel(self)
+        popup = CTkToplevel(self.root)
         popup.title("SKU ไม่ถูกต้อง")
         popup.geometry("480x320")
         popup.attributes('-topmost', True)
@@ -4628,7 +4708,7 @@ class Bot_POS:
         self.origin = "http://115.31.167.28:8080"
         # * ใส่ logger ไปด้วยเพราะมันมี setting
         self.marketplace_scraper = MarketplaceScraper(self)
-        self.payment_handler = POSPaymentHandler(self)
+        self.payment_handler = POSPaymentHandler(self, strict_green_button=True)
         self.pricing_reconciler = POSPricingReconciler(self)
         self.smco_handler = SMCOFormHandler(self, logger)
         self.customer_test_handler = CustomerModalTestHandler(self)
@@ -7006,7 +7086,10 @@ class Bot_POS:
                 tax_info = self.tax_info[self.app.tax_num.get()]
             else:
                 tax_info = self.get_vatinfo_data(self.app.tax_num.get(), self.app.tax_branch_num.get())
-                self.tax_info[self.app.tax_num.get()] = tax_info
+                # * cache เฉพาะผลจาก vatinfo ที่มีจังหวัด/อำเภอ/ตำบลครบ
+                # * ผลที่ถอยไปใช้ที่อยู่จาก Excel เป็นของออเดอร์นี้เท่านั้น cache ไว้จะรั่วไปออเดอร์ถัดไป
+                if not remember_tax_info(self.tax_info, self.app.tax_num.get(), tax_info):
+                    print("tax_info มาจาก Excel fallback หรือจังหวัด/อำเภอ/ตำบลไม่ครบ ไม่ cache")
             name = tax_info['name']
             self.app.cus_tax_name_lazada.set(name)
 
@@ -7502,6 +7585,11 @@ class Bot_POS:
             AddressDropdownNoMatchError: เมื่อ API ตอบกลับมาแล้วแต่ไม่พบค่าที่ตรง
         """
 
+        # * ค่าที่จะเลือกว่าง: ไม่พิมพ์และไม่กด ENTER (เดิมจะเลือกรายการแรกโดยไม่เทียบคำ)
+        if is_blank_search_value(search_value):
+            raise AddressDropdownNoMatchError(
+                f"ค่าที่จะเลือกว่าง ({place_type}) จาก {source or 'dropdown'}")
+
         try:
             # * ตรวจสอบว่าเป็นภาษาอังกฤษหรือไม่
             if self.is_english(search_value):
@@ -7994,15 +8082,22 @@ class Bot_POS:
                 self.driver.find_element(By.XPATH, country_li_xpath).click()
 
                 # * Province
-                self.driver.find_element(
-                    By.XPATH, province_dropdown_xpath).click()
-                self.driver.find_element(
-                    By.XPATH, dropdown_input_xpath).clear()
-                self.driver.find_element(By.XPATH, dropdown_input_xpath).send_keys(
-                    self.app.cus_province.get().replace("จังหวัด", ""))
-                time.sleep(1.75)
-                self.driver.find_element(
-                    By.XPATH, dropdown_input_xpath).send_keys(Keys.ENTER)
+                province_value = self.app.cus_province.get().replace("จังหวัด", "")
+                if is_blank_search_value(province_value):
+                    # * ค่าว่าง: พิมพ์ว่างแล้วกด ENTER จะได้จังหวัดรายการแรกของ dropdown ข้ามไปเลย
+                    blank_province_msg = f"{self.cus_order}: แก้ไขที่อยู่ (revision): จังหวัดว่าง ข้ามการเลือก dropdown จังหวัด"
+                    print(blank_province_msg)
+                    logger.warning(blank_province_msg)
+                else:
+                    self.driver.find_element(
+                        By.XPATH, province_dropdown_xpath).click()
+                    self.driver.find_element(
+                        By.XPATH, dropdown_input_xpath).clear()
+                    self.driver.find_element(
+                        By.XPATH, dropdown_input_xpath).send_keys(province_value)
+                    time.sleep(1.75)
+                    self.driver.find_element(
+                        By.XPATH, dropdown_input_xpath).send_keys(Keys.ENTER)
 
                 # * District
                 self.driver.find_element(
@@ -8326,8 +8421,7 @@ class Bot_POS:
         print("close dup popup = ", self.dup_popup_content)
 
         # * เก็บรหัสเพื่อไปเสิชหาว่าdupที่ใคร
-        matched_obj = re.search(
-            r'^C.\d*', self.dup_popup_content, re.MULTILINE)
+        matched_obj = re.search(r'^[c,C].\d*', self.dup_popup_content, re.MULTILINE)
         print("matched_obj:", matched_obj)
         self.cus_code = matched_obj.group()
         current_url = self.driver.current_url
@@ -8548,6 +8642,8 @@ class Bot_POS:
             'lname': 'null',
         }
 
+        status = ''
+        output = {}
         while not self.operation_thread.is_set():
             print("times = 1")
             response = self.smco_api.get_vatinfo(json_data)
@@ -8817,6 +8913,26 @@ class Bot_POS:
             # เอาข้อมูลลูกค้ามาเทียบกับตาราง Pattern ที่อยู่คนไทย
             tambon_data_address = resource_path("assets/tables/Addresscleaner_TambonData.xlsx")
             df_thai_addr = pd.read_excel(tambon_data_address)
+
+            # * Lazada บางออเดอร์ไม่ส่งอำเภอ/จังหวัดมาให้ กรองตารางด้วยค่าว่างจะไม่เหลือตัวเลือก
+            # * แล้วตกไปเดาตำบลจาก Google ทั้งที่ตารางตอบได้ จึงแยกจากที่อยู่ก้อนเดียวก่อน
+            def is_missing(value) -> bool:
+                text = str(value or '').strip()
+                return not text or text.lower() == 'nan'
+
+            resolved_parts = None
+            if is_missing(amphoe_short) or is_missing(province):
+                resolved_parts = resolve_address_parts(
+                    full_cus_address, postal_code, df_thai_addr,
+                    district_hint='' if is_missing(amphoe_short) else amphoe_short,
+                    province_hint='' if is_missing(province) else province)
+                if resolved_parts:
+                    amphoe_short = resolved_parts['district_th']
+                    province = resolved_parts['province_th']
+                    print("แยกอำเภอ/จังหวัดจากที่อยู่ได้:", amphoe_short, province)
+                else:
+                    print("แยกอำเภอ/จังหวัดจากที่อยู่ไม่ได้:", full_cus_address)
+
             allfiltered_df = df_thai_addr[
                 (df_thai_addr['PostCodeMain'].astype(str) == postal_code) &
                 (df_thai_addr['DistrictThaiShort'] == amphoe_short)
@@ -8827,26 +8943,42 @@ class Bot_POS:
             print("ตำบลที่เป็นไปได้: ", possible_tambons)
 
             decent_tambon: str = ""
-            for tambon in possible_tambons:
-                # * เขต แขวง อ ต ไรก็ตามเอาออกให้หมด
-                if "ตำบล" in tambon:
-                    clean_t = re.sub(r'\bตำบล\b', '', tambon)
-                elif "ต." in tambon:
-                    clean_t = re.sub(r'\bต.\b', '', tambon)
-                elif "แขวง" in tambon:
-                    clean_t = re.sub(r'แขวง', '', tambon)
-                else:
-                    clean_t = tambon
+            if resolved_parts:
+                # * แยกจากที่อยู่ได้แล้ว ไม่ต้องเดาจากรายการตำบลที่เป็นไปได้
+                decent_tambon = resolved_parts['tambon_th']
+            else:
+                for tambon in possible_tambons:
+                    # * เขต แขวง อ ต ไรก็ตามเอาออกให้หมด
+                    if "ตำบล" in tambon:
+                        clean_t = re.sub(r'\bตำบล\b', '', tambon)
+                    elif "ต." in tambon:
+                        clean_t = re.sub(r'\bต.\b', '', tambon)
+                    elif "แขวง" in tambon:
+                        clean_t = re.sub(r'แขวง', '', tambon)
+                    else:
+                        clean_t = tambon
 
-                # * ช่องว่างตั้งแต่ 1 อันขึ้นไป จะกลายเป็น โดนลบทั้งหมด
-                clean_t = re.sub(r'\s{1,}', '', clean_t)
+                    # * ช่องว่างตั้งแต่ 1 อันขึ้นไป จะกลายเป็น โดนลบทั้งหมด
+                    clean_t = re.sub(r'\s{1,}', '', clean_t)
 
-                if clean_t in full_cus_address:
-                    decent_tambon = clean_t
-                    break
+                    if clean_t in full_cus_address:
+                        decent_tambon = clean_t
+                        break
 
             # *ลบตำบลออก
             cleaned_address: str = self.app.get_pure_address(cus_address)
+
+            # * ลูปเดิมหาชื่อตำบลไทยในข้อความ จึงหาไม่เจอเมื่อที่อยู่เป็นอังกฤษ
+            # * (อำเภอ/จังหวัดอาจถูกเติมไว้แล้วตอนเปิดออเดอร์) ลองเทียบตารางทั้งไทย/อังกฤษก่อนไปเดาจาก Google
+            table_parts = None
+            if not decent_tambon:
+                table_parts = resolve_address_parts(
+                    full_cus_address, postal_code, df_thai_addr,
+                    district_hint='' if is_missing(amphoe_short) else amphoe_short,
+                    province_hint='' if is_missing(province) else province)
+                if table_parts:
+                    decent_tambon = table_parts['tambon_th']
+                    print("แยกตำบลจากที่อยู่ด้วยตารางได้:", decent_tambon)
 
             # * หาค่าตัวแปรที่เหมาะสมลงใน decent_tambon
             if decent_tambon:
@@ -8873,7 +9005,10 @@ class Bot_POS:
             print("ก่อนลบ", cleaned_address)
 
             # * เลือกว่าจะ ตำบล หรือ แขวง
-            if decent_tambon in cus_address and ("กรุงเทพ" in cus_address or "กทม" in cus_address):
+            if resolved_parts or table_parts:
+                # * ที่อยู่ที่แยกใหม่ ตัดชื่อตำบลออกไปแล้ว เทียบกับ cus_address ไม่เจอ ตัดสินจากจังหวัดที่ได้
+                decent_tambon = ("แขวง" if "กรุงเทพ" in province else "ตำบล") + decent_tambon
+            elif decent_tambon in cus_address and ("กรุงเทพ" in cus_address or "กทม" in cus_address):
                 decent_tambon = "แขวง" + decent_tambon
             elif decent_tambon in cus_address:
                 decent_tambon = "ตำบล" + decent_tambon
@@ -8900,10 +9035,15 @@ class Bot_POS:
 
         # * หาชื่อใบกำกับจาก vatinfo
         result = self.get_res_vatinfo(str(tax_num), str(branch_for_search_from_res))
+        vat_name = result.get('name', '') if isinstance(result, dict) else ''
 
-        # * กรณีหาจาก taxinfo ไม่มี ทำให้ต้อง หาจาก Excel ที่ import เข้ามา
-        if bool(result) == False:
-            print("no data from vatinfo, use manual data from excel instead")
+        # * กรณีหาจาก taxinfo ไม่มี หรือได้มาแต่จังหวัด/อำเภอ/ตำบลไม่ครบ (ตั้ง dropdown ที่อยู่ไม่ได้)
+        # * ทำให้ต้อง หาจาก Excel ที่ import เข้ามา
+        if not is_complete_tax_address(result):
+            if result:
+                print("vatinfo ตอบกลับมาแต่จังหวัด/อำเภอ/ตำบลไม่ครบ, use manual data from excel instead")
+            else:
+                print("no data from vatinfo, use manual data from excel instead")
             # * หาตำบล จาก address ที่ลูกค้าให้มา
             cus_address_from_table = self._address_seperator(self.app.data_frame, self.cus_order)
 
@@ -8918,10 +9058,16 @@ class Bot_POS:
                 'province': f'{self.app.cus_province.get()}',
                 'address': f'{self.app.cus_address}',
                 'postal_code': f"{self.app.nondistortedData['รหัสไปรษณีย์.1']}",
+                'source': TAX_INFO_SOURCE_EXCEL,
             }
+            # * ชื่อจาก vatinfo เป็นชื่อจดทะเบียน ยังใช้ได้แม้ที่อยู่ไม่ครบ ทิ้งแต่ที่อยู่
+            if vat_name:
+                manual_result_strcuture['name'] = vat_name
             result = manual_result_strcuture
         else:
-            result['name']
+            result['source'] = TAX_INFO_SOURCE_VAT
+
+        if vat_name:
             # * ตรวจสอบดูว่า ค่าที่ response กลับมา มีช่องว่างตามเงื่อนไขหรือไม่
             x = re.search(r"^ห้างหุ้นส่วนจำกัด\s|^บริษัท\s", result['name'])
 

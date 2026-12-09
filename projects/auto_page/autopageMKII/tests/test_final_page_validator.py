@@ -531,6 +531,151 @@ class TestPosTotalDecision(unittest.TestCase):
         self.assertIn("SP2-001845", kw["mismatched_skus"][0])
 
 
+def _mk(value: str = "", text: str = "", displayed: bool = True):
+    el = MagicMock()
+    el.get_attribute.side_effect = lambda attr: value if attr in ["value", "title"] else ""
+    el.text = text
+    el.is_displayed.return_value = displayed
+    return el
+
+
+class TestGreenButtonRetryGuard(unittest.TestCase):
+    """เคสจริง order 1131227000709899: เป้า 1081 แต่ POS รวม 1080
+
+    ripCash00 มี ng-blur (calPayment) ที่เขียนยอด POS ทับตอน Selenium click ทำให้ช่องเสียโฟกัส
+    popup ที่ไม่มีเลขบิลจะกดปุ่มเขียวซ้ำ ต้องไม่กดถ้าหน้าท้ายยังไม่ตรงเป้า (strict mode ใน dev)
+    """
+
+    TARGET = 1081.0
+    ORDER_NO = "1131227000709899"
+
+    def setUp(self):
+        warn_patch = patch("tkinter.messagebox.showwarning")
+        warn_patch.start()
+        self.addCleanup(warn_patch.stop)
+        sleep_patch = patch("functions.pos.payment_handler.time.sleep")
+        sleep_patch.start()
+        self.addCleanup(sleep_patch.stop)
+
+        self.mock_bot = MagicMock()
+        self.mock_app = MagicMock()
+        self.mock_driver = MagicMock()
+        self.mock_bot.app = self.mock_app
+        self.mock_bot.driver = self.mock_driver
+        self.mock_bot.wait50 = MagicMock()
+        self.mock_bot.cus_order = self.ORDER_NO
+        self.mock_app.cus_order.get.return_value = self.ORDER_NO
+        self.mock_app.cus_name.get.return_value = "สมชาย รักดี"
+        self.mock_app.final_price = self.TARGET
+        # วนลูป final_popup_handler หนึ่งรอบ แล้วออก
+        self.mock_bot.operation_thread.is_set.side_effect = [False] + [True] * 50
+
+    def _page(self, cash: str, balance: str, btn_displayed: bool = True) -> dict:
+        els = {
+            "popup": _mk(text="", displayed=True),  # swal2-content: popup ที่ไม่มีเลขบิล
+            "confirm": _mk(displayed=True),
+            "po": _mk(value=self.ORDER_NO),
+            "name": _mk(value="สมชาย รักดี"),
+            "cash": _mk(value=cash),
+            "remark": _mk(value=self.ORDER_NO),
+            "balance": _mk(text=balance),
+            "btn": _mk(displayed=btn_displayed),
+        }
+
+        def mock_find(by, xpath):
+            if "swal2-content" in xpath:
+                return els["popup"]
+            if "swal2-confirm" in xpath:
+                return els["confirm"]
+            if "textbox81037000102" in xpath or "IP005" in xpath:
+                return els["po"]
+            if "textbox81037000101" in xpath:
+                return els["name"]
+            if "ripCash00" in xpath:
+                return els["cash"]
+            if "cnRemark" in xpath:
+                return els["remark"]
+            if "wrimagecard-lightGray" in xpath:
+                return els["balance"]
+            if "btnPayment" in xpath:
+                return els["btn"]
+            return MagicMock()  # element อื่นที่ไม่ใช่ตัวตัดสิน
+
+        self.mock_driver.find_element.side_effect = mock_find
+        return els
+
+    def _js_clicked(self) -> bool:
+        return any(
+            c.args and "arguments[0].click" in str(c.args[0])
+            for c in self.mock_driver.execute_script.call_args_list
+        )
+
+    def _refused_messages(self) -> list:
+        return [c.args[0] for c in self.mock_app.update_log.call_args_list if c.args]
+
+    def test_strict_refuses_retry_when_receive_shows_pos_total_1080(self):
+        """หลัง blur: ช่อง Receive = 1080 (ยอด POS) และ Change = 0 -> cash ไม่ตรงเป้า 1081 -> ห้ามกดซ้ำ"""
+        els = self._page(cash="1,080.00", balance="0.00")
+        handler = POSPaymentHandler(self.mock_bot, strict_green_button=True)
+
+        handler.final_popup_handler(is_etax=False, operation_obj=self.mock_bot)
+
+        els["btn"].click.assert_not_called()
+        self.assertFalse(self._js_clicked())
+        self.assertTrue(
+            any("ไม่กดปุ่มเขียวซ้ำ" in m and "cash_price" in m for m in self._refused_messages()),
+            self._refused_messages(),
+        )
+
+    def test_strict_refuses_retry_when_change_still_one_baht(self):
+        """ช่อง Receive ยัง 1081 แต่ Change = 1.00 (POS = 1080) -> balance ไม่ผ่าน -> ห้ามกดซ้ำ"""
+        els = self._page(cash="1,081.00", balance="1.00")
+        handler = POSPaymentHandler(self.mock_bot, strict_green_button=True)
+
+        handler.final_popup_handler(is_etax=False, operation_obj=self.mock_bot)
+
+        els["btn"].click.assert_not_called()
+        self.assertFalse(self._js_clicked())
+        self.assertTrue(
+            any("ไม่กดปุ่มเขียวซ้ำ" in m and "balance" in m for m in self._refused_messages()),
+            self._refused_messages(),
+        )
+
+    def test_strict_refuses_retry_when_button_hidden(self):
+        """ยอดตรงเป้า แต่ปุ่มเขียวไม่แสดง -> verify ไม่ผ่าน -> ห้ามกดซ้ำ"""
+        els = self._page(cash="1,081.00", balance="0.00", btn_displayed=False)
+        handler = POSPaymentHandler(self.mock_bot, strict_green_button=True)
+
+        handler.final_popup_handler(is_etax=False, operation_obj=self.mock_bot)
+
+        els["btn"].click.assert_not_called()
+        self.assertFalse(self._js_clicked())
+
+    def test_strict_clicks_once_when_receive_and_change_match_target(self):
+        """Receive = 1081 และ Change = 0 (POS = 1081 ตรงเป้า) -> verify ผ่าน กดปุ่มเขียวซ้ำหนึ่งครั้ง"""
+        els = self._page(cash="1,081.00", balance="0.00")
+        handler = POSPaymentHandler(self.mock_bot, strict_green_button=True)
+
+        handler.final_popup_handler(is_etax=False, operation_obj=self.mock_bot)
+
+        els["btn"].click.assert_called_once()
+        self.assertFalse(
+            any("ไม่กดปุ่มเขียวซ้ำ" in m for m in self._refused_messages()),
+            self._refused_messages(),
+        )
+
+    def test_default_mode_keeps_legacy_blind_retry(self):
+        """ค่าเดิม (strict_green_button=False, ใช้โดยไฟล์ LITE ที่ deploy แล้ว) ยังกดซ้ำโดยไม่ verify เหมือนเดิม
+        เทสต์นี้ยืนยันว่าค่าเริ่มต้นไม่เปลี่ยนพฤติกรรม ไม่ได้แปลว่าพฤติกรรมนี้ถูกต้อง"""
+        els = self._page(cash="1,080.00", balance="0.00")
+        handler = POSPaymentHandler(self.mock_bot)
+        self.assertFalse(handler.strict_green_button)
+
+        handler.final_popup_handler(is_etax=False, operation_obj=self.mock_bot)
+
+        els["btn"].click.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
 
