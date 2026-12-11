@@ -1186,12 +1186,6 @@ class POSPricingReconciler:
         4. ดึงจาก actual_price บน POS Cart (+ pre_discount)
         5. Fallback ไปยัง expected_price + target_discount + pre_discount (ถ้ามี)
         """
-        if order_date is None and hasattr(self, 'app') and hasattr(self.app, 'cus_purchase_time') and hasattr(self.app.cus_purchase_time, 'get'):
-            try:
-                order_date = self.app.cus_purchase_time.get()
-            except Exception:
-                order_date = None
-
         if not sku:
             if actual_price is not None and isinstance(actual_price, (int, float)) and actual_price > 0:
                 return round(float(actual_price) + float(pre_discount), 2)
@@ -1249,7 +1243,9 @@ class POSPricingReconciler:
             except Exception:
                 mp_target = ""
 
-            target_dt = parse_smart_datetime(order_date) if order_date else None
+            # POS คิดราคาตาม price list ที่ active ณ ตอนออกบิล ไม่ใช่ตอนลูกค้าสั่ง
+            # (ออเดอร์ 9 ธ.ค. ราคา 7710 หมดอายุ 10 ธ.ค. แต่ POS วันที่ 11 คิด 7560)
+            target_dt = datetime.datetime.now()
             scored_prices = []
 
             def _check_price_item(d: dict):
@@ -1303,22 +1299,15 @@ class POSPricingReconciler:
                 e_dt = parse_smart_datetime(e_raw) or parse_smart_date(e_raw) if e_raw else None
 
                 date_score = 0
-                if target_dt:
-                    if s_dt and e_dt:
-                        if s_dt <= target_dt <= e_dt:
-                            date_score = 3
-                        elif target_dt >= s_dt:
-                            date_score = 1
-                    elif s_dt and target_dt >= s_dt:
-                        date_score = 2
-                    elif not s_dt and not e_dt:
+                if s_dt and e_dt:
+                    if s_dt <= target_dt <= e_dt:
+                        date_score = 3
+                    elif target_dt >= s_dt:
                         date_score = 1
-                else:
-                    now_dt = datetime.datetime.now()
-                    if s_dt and e_dt and s_dt <= now_dt <= e_dt:
-                        date_score = 2
-                    elif s_dt and now_dt >= s_dt:
-                        date_score = 1
+                elif s_dt and target_dt >= s_dt:
+                    date_score = 2
+                elif not s_dt and not e_dt:
+                    date_score = 1
 
                 is_active = 1 if d.get("activeFlag") is True else 0
                 is_approved = 1 if str(d.get("statusNameEn", "")).strip().lower() == "approved" else 0

@@ -92,6 +92,15 @@
 
 ## 📦 3. ประวัติการแก้ไขแต่ละเวอร์ชัน (Changelog)
 
+### [ver5.x.x] - 2026-12-11 (ราคาตั้งต้นใช้ price list ณ ตอนออกบิล ไม่ใช่วันสั่งซื้อ — ไม่แนะนำ CP ทั้งที่ใช้ได้)
+
+- **ปัญหา**: ออเดอร์ `261209F4THV7XB` SKU `MNL-002574` ราคาที่ต้องออก 4,660 บอทบันทึก `"ไม่มี pattern, cp/dcที่พบ: 2 อัน"` ทั้งที่ `DC2611280001` (2,400) + `CP2612090024` (500) บน SMCO ได้ 4,660 พอดี
+- **สาเหตุ**: `_find_price_in_cache()` ใน `get_base_price_for_sku` เลือกราคาใน `productPrices` ตามวันสั่งซื้อ (9 ธ.ค. 20:03) จึงได้ราคา Shopee 7,710 (หมดอายุ 10 ธ.ค. 15:10) แต่ POS ออกบิลด้วยราคาปัจจุบัน 7,560; ตัวตรวจ `base − ส่วนลดรวม == expected_price` ใน `find_suggested_cp_for_discount` / `find_all_matching_coupons_on_smco` ได้ 7,710 − 2,900 = 4,810 จึงตัดทุกชุดทิ้ง
+- **แก้**: `functions/pos/pricing_engine.py` `_find_price_in_cache` ให้คะแนนช่วงวันที่ของราคาเทียบกับ `datetime.now()` (เวลาออกบิล) เสมอ; ลบการอ่าน `cus_purchase_time` ที่ไม่มีผู้ใช้แล้วออก; การตรวจวันที่ของคูปองยังใช้วันสั่งซื้อเหมือนเดิม
+- **เทสต์**: เพิ่ม `test_mnl_002574_price_list_changed_after_order_uses_billing_price` (ข้อมูลจริงจาก `getProductMasterInfoPOSV3.htm`); `test_preselected_coupon_recommendation` 17/17, `test_coupon_date_suggestion` 34/34, `test_realtime_ambiguity_and_remark` 13/13, `test_sonic_blow_cp_selector` 9/9 OK; `test_seller_voucher_pricing` 2 เคสล้มตามเดิม (pre-existing)
+- **jev gate**: 0.89
+- **ยังไม่ได้ทำ**: ยังไม่ได้รันออเดอร์นี้ซ้ำบน SMCO จริง; แถว `MNL-002574` ใน `cp_data.xlsx` ยังมี remark "ไม่มี pattern" ค้างอยู่ (ไม่ได้แตะไฟล์ live)
+
 ### [ver5.x.x] - 2026-12-09 (Lazada: แยก ตำบล/อำเภอ/จังหวัด จากที่อยู่ก้อนเดียว ไทย/อังกฤษ; ป๊อปอัปแก้ที่อยู่/SKU เปิดไม่ได้)
 - **ปัญหา**: ออเดอร์ `1132257612440226` (ที่อยู่อังกฤษ `857/119 Moo 12 Nong Prue Banglamung Chonburi, 20150`) VAT ไม่พบข้อมูล แล้วตำบล/อำเภอ/จังหวัดว่าง บอทเดาตำบลจาก Google และข้ามการแก้ที่อยู่ลูกค้า
 - **สาเหตุ**: export ของ Lazada ไม่มีช่องตำบลเลย (`billingAddr2` ว่างทุกออเดอร์) และ 8 จาก 42 ออเดอร์ขอใบกำกับไม่มีอำเภอ/จังหวัด; `_split_lazada_address` ยัดที่อยู่เต็มลงช่อง `แขวง/ตำบล` เมื่อไม่มี `·` (GUI แสดงซ้ำ); ตัวหาตำบลเดิมเทียบชื่อไทยเท่านั้น

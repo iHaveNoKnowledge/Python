@@ -598,6 +598,46 @@ class TestPreselectedCouponRecommendation(unittest.TestCase):
         bp = self.reconciler.get_base_price_for_sku('MNL-002168', order_date='2026-10-29 11:33')
         self.assertEqual(bp, 53267.0)
 
+    def test_mnl_002574_price_list_changed_after_order_uses_billing_price(self):
+        """ออเดอร์ 9 ธ.ค. ช่วงราคา Shopee 7710 แต่ price list เปลี่ยนเป็น 7560 ตั้งแต่ 10 ธ.ค. 15:10
+        POS ออกบิลด้วยราคาปัจจุบัน: 7560 - DC 2400 - CP 500 = 4660 ต้องแนะนำ DC2611280001 CP2612090024"""
+        shp = {'activeFlag': True, 'statusNameEn': 'Approved', 'ctrlName': 'Shopee',
+               'priceCtrlCode': 'OnlineSHP1', 'dataOfbranchStore': [{'branchId': 180, 'storeId': 208}]}
+        stores = [{'couponBranchId': 180, 'couponStoreId': 208}]
+        self.reconciler.driver = None
+        self.reconciler.get_smco_session_context = MagicMock(return_value={'branch_id': 180, 'store_id': 208})
+        self.reconciler.record_product_master_response('MNL-002574', [{
+            'productCode': 'MNL-002574',
+            'productPrices': [
+                dict(shp, price=7710, startDate='Nov 25, 2026 1:30:01 PM', endDate='Dec 10, 2026 3:10:00 PM'),
+                dict(shp, price=7560, startDate='Dec 10, 2026 3:10:01 PM', endDate='Dec 31, 2030 11:56:59 PM'),
+            ],
+            'productCouponDetail': [
+                {'couponCode': 'DC2611280001', 'couponDetailCash': 0, 'couponDetailDisc': 2400,
+                 'couponDesc': 'promotion xdt xmn period 01-31 dec 2026 topup all store dc months all brand',
+                 'startDate': 'Dec 1, 2026 12:00:01 AM', 'endDate': 'Dec 30, 2026 11:59:59 PM',
+                 'couponTypeEn': 'Topup', 'couponBranchs': stores, 'usedFlag': False},
+                {'couponCode': 'CP2612090024', 'couponDetailCash': 500, 'couponDetailDisc': 0,
+                 'couponDesc': 'promotion xmn asus period 09-31 dec 2026 addon online (asus sup)',
+                 'startDate': 'Dec 9, 2026 12:00:01 AM', 'endDate': 'Dec 31, 2026 11:59:59 PM',
+                 'couponTypeEn': 'Add-on', 'couponBranchs': stores, 'usedFlag': False},
+            ],
+        }])
+        self.reconciler.last_scanned_smco_coupon_details = [
+            {'code': 'DC2611280001', 'discount': 2400.0, 'is_selected': True,
+             'desc': 'promotion xdt xmn period 01-31 dec 2026 topup all store dc months all brand'},
+            {'code': 'CP2612090024', 'discount': 500.0, 'is_selected': False,
+             'desc': 'promotion xmn asus period 09-31 dec 2026 addon online (asus sup)'},
+        ]
+        self.reconciler.last_preselected_smco_coupons = ['DC2611280001']
+
+        res = self.reconciler.find_suggested_cp_for_discount(
+            500.0, order_date='2026-12-09 20:03', expected_price=4660.0,
+            sku='MNL-002574', actual_price=5160.0)
+
+        self.assertIsNotNone(res)
+        self.assertEqual(res['suggested_code'], 'DC2611280001 CP2612090024')
+
 
 
 if __name__ == "__main__":
