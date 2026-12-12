@@ -1,3 +1,4 @@
+
 # 📋 AutoPage MKII - Project Changelog & Dev Notes
 
 > **คู่มือการบันทึก**:
@@ -16,7 +17,19 @@
   - หลังแก้ logic propagation เสร็จแล้ว (ดู changelog 2026-11-13) — ไฟล์มี 55 แถวที่มี "ยิงต่ำกว่า … (auto-suggest)" โดยเป็นของจริงแค่ 6 แถว (เลขในโน้ตตรงกับ oc) อีก 49 แถวถูก propagation ใส่ รอ confirm ก่อนตัดเฉพาะส่วนโน้ตออก
 - [ ] **[Tests: 2 เคสล้ม + 1 loader error (pre-existing)]**:
   - `test_seller_voucher_pricing` (2 เคส), `test_cp_date_auto_correction` (loader error) — ล้มอยู่ก่อนแล้ว (ยืนยันซ้ำแล้วด้วย stash โค้ดแล้วรัน) ไม่เกี่ยวกับการแก้รอบนี้ (เคส `test_realtime_ambiguity_and_remark` ที่เคยล้ม แก้แล้วใน changelog 2026-11-13)
-- [x] **[CP Pattern Viewer: พิมพ์ค้นหาค้างบางจังหวะ — debounce/throttle]**:
+- [X] **[Payment: สูตร pos_price ของ Price Mismatch ขัดกันในไฟล์เดียว]**:
+  - **ความหมายที่ยืนยันแล้ว** (ดูภาพหน้า SMCO): Total Amt = ยอด POS หน้าแรกหลังปรับราคายิง, Receive Amt = ยอดเป้าหมายที่ต้องออกบิลจาก marketplace, Change (`wrimagecard-lightGray`) = Receive − Total = เป้าหมาย − POS
+  - **สูตรที่ถูก**: `pos_price = target − balance` (เป็น POS total)
+  - **แก้**: `functions/pos/payment_handler.py` บรรทัดของ Verify (`~557`) จากเดิม `final_price + bal_val` เป็น `final_price − bal_val` ให้ตรงกับ pop-up path; อัปเดตค่าคาดหวังใน `tests/test_final_page_validator.py` (3 เคส) ให้ตรงกับความหมายนี้
+  - **หมายเหตุ**: commit `b862907f` เคยเปลี่ยนสูตร pop-up เป็น `target + balance` ซึ่งผิด ถูก revert แล้ว
+  - **ดึงสูตรเป็น helper**: `POSPaymentHandler.pos_total_from_change(target, change)` ใช้ทั้งสองเส้นทาง
+  - **อ่าน Change ไม่ได้**: ไม่ตั้ง balance เป็น 0 แล้วถือว่าตรงอีกต่อไป แต่แสดง warning (พร้อมรายการ SKU ที่ไม่ตรง ถ้ามี) และคืน False ให้ผู้ใช้ตรวจเอง
+  - **ตัดสินจากยอด POS ที่คำนวณได้ (ไม่ใช่ Change)**: `ProductManager.verify_item_price` เพิ่ม `qty` ต่อแถว แล้ว `POSPaymentHandler.pos_total_from_price_rows` รวม (ราคาต่อหน่วยจริง x จำนวน) ทุกแถว; ยอดรวมต่างจากเป้าหมาย = เตือน; Change ที่ไม่ตรงกับ (เป้าหมาย - ยอด POS) = เตือนเป็นตัวตรวจซ้ำ
+  - ถ้าคำนวณยอด POS ไม่ได้: ไม่ถือว่าตรง; ถ้ามี SKU ไม่ตรงให้เปิด pop-up เดิม (ไม่แสดงยอด POS), ถ้าไม่มีให้แจ้งเตือนทั่วไป
+  - **ยังไม่ได้ทดสอบบนหน้า SMCO จริง**: การจับคู่แถวราคา/จำนวนและค่าขนส่ง SV0-000101 ต้องยืนยันบนหน้าจอ
+  - **เทสต์**: `test_final_page_validator` 24/24 OK รวมตัวอย่างจริง และกรณีใหม่ของการตัดสินจากยอด POS (เป้าหมาย 10740, Change -50 → POS 10790) ทั้ง helper และ pop-up path
+  - ล้มอยู่ก่อนงาน accel viewer (ทดสอบซ้ำบน commit `22cec4fc` แล้ว) — ยังไม่แก้ เพราะเป็นตัวเลขเงิน ต้องยืนยันว่า `_get_remaining_balance` (ค่าใน `wrimagecard-lightGray`) เป็นยอด "ยังต้องชำระ" หรือ "ยอดเกิน" ก่อน
+- [X] **[CP Pattern Viewer: พิมพ์ค้นหาค้างบางจังหวะ — debounce/throttle]**:
   - **สาเหตุ**: `_make_search_bar` bind `<KeyRelease>` → `on_change()` (populate) ทุกตัวอักษร บน main thread เดียวกับ input → rebuild widget ทั้งแผงชนกับการพิมพ์
   - **แก้** (`functions/cp_pattern_viewer.py`):
     - `_make_search_bar`: debounce ~150ms ด้วย `entry.after(150, fire)` + `after_cancel` ของ pending id บนทุก keystroke; bind `<<Paste>>`/`<<Cut>>`/`<Return>` (Enter = flush ทันที)
@@ -80,7 +93,262 @@
 
 ## 📦 3. ประวัติการแก้ไขแต่ละเวอร์ชัน (Changelog)
 
+### [ver5.x.x] - 2026-12-12 (ลูกค้าใบกำกับบุคคล/บริษัท: ไม่เข้าหน้าลูกค้าหลังเลือกจากรายการ; เข้าเฉพาะใบกำกับบริษัทที่ชื่อซ้ำ)
+
+- [X] **[เลือกลูกค้าแล้วค้างที่หน้า SMCO :: ลูกค้า]**:
+  - **เหตุผล**: หลังคลิกชื่อลูกค้าจาก ul bot ยังเรียก `sync_selected_customer_record_safe` เพื่อตรวจชื่อ/branchCode ทำให้ใบกำกับบุคคลที่ป้ายมีวงเล็บเปิดหน้าลูกค้า แล้วค้างโดยไม่มีรหัสลูกค้า
+  - **แก้** (`autopage_MKII_ver5.x.x.py`): ลบการเรียก sync หลังคลิกจาก ul ทั้งบุคคลและบริษัท; `sync_customer_record_after_duplicate(cus_code)` เรียกจาก `add_new_customer()` หลัง `duplicated_cus_name_resolver` เท่านั้น และเรียกเฉพาะใบกำกับบริษัท (รหัสสาขาไม่ว่าง) ครั้งเดียวต่อ order; `duplicated_cus_name_resolver` เก็บรหัสซ้ำใน `_dup_cus_code`
+  - **ไม่ได้แตะ**: เส้นทางแก้ที่อยู่ที่เปิดหน้าลูกค้า; `duplicated_cus_name_resolver` ยังทำงานเดิมกับใบกำกับบุคคลที่ชื่อซ้ำ
+  - **เทสต์**: `tests/test_customer_dup_sync_flow.py` (บุคคลซ้ำไม่เข้าหน้า, บริษัทซ้ำเข้า 1 ครั้ง, เพิ่มสำเร็จไม่เข้า); `test_customer_hq_select`, `test_customer_name`, `test_customer_edit_info`, `test_customer_modal_test_handler` ผ่าน
+  - **ยังไม่ได้ทดสอบ**: เส้นทางเลือกจาก ul บน SMCO จริง (ยืนยันจากการลบการเรียกในโค้ดเท่านั้น)
+- [X] **[ลูกค้าถูก Add ซ้ำวนลูป: ตัดรหัสลูกค้าผิดตำแหน่ง]**:
+  - **เหตุผล**: `_CODE_SPLIT_RE = [^-]-(.*)` ตัดที่ขีดตัวแรกในชื่อ เช่น `ดับเบิ้ลยู-เวลเนส` ทำให้ชื่อไม่ตรงกับ ul จึง Add ใหม่ซ้ำทุกรอบ
+  - **แก้** (`functions/customer_name.py`): ตัดเฉพาะรหัสนำหน้าที่มีตัวเลข ขีดในชื่อไม่ถูกตัด
+- [X] **[หน้าลูกค้า: กด save เสมอ และกด submit ที่ popup ยืนยันหลัง save]**:
+  - **แก้** (`autopage_MKII_ver5.x.x.py`): `sync_selected_customer_record` ไม่ return ก่อน save แม้ไม่มีค่าที่ต้องแก้; หลังกด save รอปุ่ม submit (selector เดียวกับ `duplicated_cus_name_resolver`) แล้วกด ถ้าไม่มีก็ผ่าน
+  - **เทสต์**: ปรับ 3 เคสใน `test_customer_hq_select` จากคาดหวัง "ไม่ save" เป็น "save" (ไม่เขียนค่าซ้ำ)
+  - **gate `jev`**: แก้ทั้งสามข้อด้วย P(safe) 0.41 (regex), 0.39 (save เสมอ) หลังผู้ใช้สั่งให้ทำ; ข้อ submit ไม่ได้รัน gate
+  - **ยังไม่ได้ทดสอบ**: popup submit และการ save บน SMCO จริง (เทสต์ใช้ fake driver)
+
+### [ver5.x.x] - 2026-12-12 (หน้าต่างดู Accel: ปรับคอลัมน์ได้ + เลือกชีตได้; ย้ายปุ่ม View; ปุ่มเลือกใส่ Transfer ขนาดเท่า View)
+
+- [X] **[Accel viewer: ปรับความกว้างคอลัมน์ และสลับชีต]**:
+  - **เหตุผล**: คอลัมน์ในหน้าต่างเดิมปรับขนาดไม่ได้ ข้อความยาวถูกตัดจนอ่านไม่ครบ และดูได้เฉพาะชีต `Processed_Logs`
+  - **แก้**: `functions/accel_viewer.py` เปลี่ยนจาก Text เป็น `ttk.Treeview` (ลากเส้นคั่นหัวคอลัมน์เพื่อปรับความกว้างได้, เลือกหลายแถวด้วย Shift/Ctrl) เพิ่มตัวเลือกชีตจาก `list_sheets`/`read_sheet` ชีตเริ่มต้นคือ `Processed_Logs` ถ้ามี; หัวคอลัมน์ว่างแสดงเป็น `Column N`
+  - **เปลี่ยนพฤติกรรม**: การคัดลอกเป็นทั้งแถว (ค่าเต็มทุกคอลัมน์) ไม่ใช่ช่วงสี่เหลี่ยมเซลล์แบบเดิม เพราะ Treeview เลือกทีละช่องไม่ได้
+  - **เทสต์**: `tests/test_accel_viewer.py` (ลบเทสต์ `_display` ที่ไม่มีแล้ว, เพิ่มเทสต์รายชื่อชีต/อ่านชีตอื่น/ชีตเริ่มต้น) + smoke บน GUI ด้วยไฟล์ `Accel_mode11_12_2026.xlsx` (สำเนา): สลับไป `Sheet1` ได้, หัวและจำนวนแถวตรงกับชีต
+- [X] **[Accel viewer: คัดลอกทีละเซลล์]**:
+  - **เหตุผล**: Ctrl+C คัดลอกทั้งแถวเสมอ ทำให้ต้องการค่าเพียงเซลล์เดียวไม่ได้
+  - **แก้**: `functions/accel_viewer.py` จำเซลล์ที่คลิกล่าสุด (`<Button-1>`, หาคอลัมน์จาก `bbox`) Ctrl+C คัดลอกค่าเฉพาะเซลล์นั้นเมื่อแถวนั้นยังถูกเลือกอยู่ Ctrl+Shift+C คัดลอกทั้งแถวแบบเดิม
+  - **เทสต์**: smoke บน GUI กับสำเนา `accel_copy.xlsx`: คลิกคอลัมน์ที่ 2 แล้ว Ctrl+C ได้ค่า `TH269825980576W`, Ctrl+Shift+C ได้ 8 tab ต่อแถว (ยังไม่ทดสอบด้วยเมาส์จริง)
+  - **Gate**: `jev` ให้ 0.75 ก่อนแก้ (ต่ำกว่า 0.80) ผู้ใช้สั่งให้ทำตามแผนต่อ
+- [X] **[CP Patterns: หน้าย่อยที่เปิดใหม่ไม่ได้ focus]**:
+  - **เหตุผล**: เปิดหน้าย่อย (price list / pattern detail) จากหน้า CP Patterns แล้ว focus ยังอยู่ที่หน้าก่อนหน้า
+  - **แก้**: `functions/cp_pattern_viewer.py` เพิ่ม `_take_focus` เรียกจาก `_register_view` ให้หน้าต่างใหม่ `deiconify`/`lift`/`focus_force` ทั้งตอนว่างและหลัง 300 ms
+  - **เทสต์**: `tests/test_cp_pattern*.py` 30 เคสผ่าน + smoke GUI: หน้าต่างที่ลงทะเบียนล่าสุดได้ focus (ยังไม่ทดสอบการเปิดจากเมนูจริง)
+  - **Gate**: `jev` ให้ 0.77 (ต่ำกว่า 0.80) ผู้ใช้ยอมรับและสั่งให้ทำต่อ
+- [X] **[Auto-Inv: cp_name = None ทำให้ dc_amount/oc_amount ไม่ถูกปรับราคา]**:
+  - **เหตุผล**: แถว cp_data ที่ `cp_name` เป็น `None` (ตัวสัญญาณ bypass) ถูก `return`/`continue` ก่อนถึงการปรับ OC/DC ทำให้ SKU `PR5-000631` (แถว 268, dc_amount 1131) ไม่ถูกลดราคา (order 261211KP1KE25X)
+  - **แก้**: `functions/pos/pricing_engine.py` เพิ่ม `has_oc_dc_adjustment` ทั้งสามจุดที่ bypass ข้ามทั้งแถว (ราว 5649, 5954, และใน `apply_chosen_pricing_candidate`) ตอนนี้ bypass หมายถึงไม่เลือกคูปองอย่างเดียว ถ้าแถวมี OC/DC เป็นตัวเลขหรือ `auto` จะปรับราคาตามยอดนั้น แถว bypass ที่ไม่มี OC/DC ยังข้ามเหมือนเดิม
+  - **ยังไม่แก้**: loop `diff > 0` (ราว 5445) ที่ bypass ยัง `break` ก่อนอ่าน oc_amount (ยังไม่เปลี่ยนเพราะเป็นการคิดราคาขึ้น)
+  - **เทสต์**: `tests/test_bypass_cp_dc_adjustment.py` (3 เคส) + เทสต์ pricing ที่เกี่ยวข้อง 52 เคสผ่าน; `test_seller_voucher_pricing` 2 เคสล้มเหลวเหมือนรายการค้างเดิมใน CLAUDE.md
+  - **ยังไม่ทดสอบบน SMCO จริง**: ยังไม่ได้ยืนยันกับ order 261211KP1KE25X
+  - **ข้อจำกัด (ตรวจจาก log ภายหลัง)**: order 261211KP1KE25X ไม่ได้ผ่านเส้นทางนี้ เพราะแถว 268 มี `usage_start_date = 2026-12-12` แต่ order สั่งวันที่ 2026-12-11 15:21 `find_all_cp_candidates_from_excel` จึงตัดแถวนี้ออกก่อนถึงการปรับราคา (log: `no matching sale_price ... Available prices in valid date range: [1662]`) ผลคือ `Order skipped, CP/DC not set`
+  - **Gate**: `jev` ให้ 0.68 (ต่ำกว่า 0.80) ผู้ใช้สั่งให้ทำตามแผน
+- [X] **[Auto-Inv: ความหมายของ cp_name = NONE / no / ว่าง]**:
+  - **ความหมาย (ผู้ใช้กำหนด)**: `NONE` = ไม่แตะคูปองบน SMCO แต่ปรับ DC/OC ตามค่าในแถว; `no` = เอาคูปองและ Auto Top-up ออกทั้งหมดบน SMCO แล้วไม่ปรับ DC/OC ของแถว; ว่าง = คงเดิม (ไม่มี OC/DC จะหยุดด้วย `CP/DC not set`)
+  - **แก้**: `functions/pos/pricing_engine.py` เพิ่ม `is_clear_all_cp` (ตรงตัว `no` ไม่สนตัวพิมพ์, ไม่รวม `NO CP`/`NO_CP`), `clear_all_cp_on_smco` (ใช้ `cp_sonic_blow_process` กับ token `__CLEAR_ALL__` ที่ไม่ตรงคูปองใด เพื่อปลดทุกคูปองและกด OK), เรียกจาก `apply_chosen_pricing_candidate` และ loop diff > 0; ตัวจับคู่ SMCO นับ `no` เป็นชุดไม่มีคูปอง (กันการจับ substring กับชื่อคูปอง); diff > 0 แถว NONE ที่มี oc_amount ปรับ OC ได้แทนการถูกข้าม
+  - **เทสต์**: `tests/test_clear_all_cp_marker.py` (5 เคส) และ `tests/test_bypass_dc_process_mismatch.py` (1 เคส, แก้ setUp ให้จำลอง scan SMCO) รวมเทสต์ pricing ที่เกี่ยวข้อง 58 เคสผ่าน; `test_seller_voucher_pricing` 2 เคสล้มเหลวเหมือนรายการค้างเดิม
+  - **ยังไม่ทำ**: ชีต `hint` ใน `tables/cp_data.xlsx` (ไฟล์ข้อมูลจริง ต้องสำรองไฟล์และได้รับอนุมัติก่อน)
+  - **ยังไม่ทดสอบบน SMCO จริง**: ค่า `no` ใช้ `cp_sonic_blow_process` กับ token สมมติ ต้องยืนยันว่าปลดคูปองทั้งหมดและกด OK ได้จริง
+  - **Gate**: `jev` ให้ 0.54 (ต่ำกว่า 0.80) ผู้ใช้สั่งให้ทำต่อตามแผน
+- [X] **[Accel GUI: ย้ายปุ่ม View และลดขนาดปุ่มเลือกใส่ Transfer]**:
+  - **แก้** (`autopage_MKII_ver5.x.x.py`): ปุ่ม `View` อยู่ถัดจากปุ่ม `open` (คอลัมน์ 4) ปุ่ม `เลือกใส่ Transfer` ขนาด 50×25 เท่าปุ่ม View ข้อความยาวอาจถูกตัดในปุ่มขนาดนี้
+
+### [ver5.x.x] - 2026-12-11 (ราคาตั้งต้นใช้ price list ณ ตอนออกบิล ไม่ใช่วันสั่งซื้อ — ไม่แนะนำ CP ทั้งที่ใช้ได้)
+
+- **ปัญหา**: ออเดอร์ `261209F4THV7XB` SKU `MNL-002574` ราคาที่ต้องออก 4,660 บอทบันทึก `"ไม่มี pattern, cp/dcที่พบ: 2 อัน"` ทั้งที่ `DC2611280001` (2,400) + `CP2612090024` (500) บน SMCO ได้ 4,660 พอดี
+- **สาเหตุ**: `_find_price_in_cache()` ใน `get_base_price_for_sku` เลือกราคาใน `productPrices` ตามวันสั่งซื้อ (9 ธ.ค. 20:03) จึงได้ราคา Shopee 7,710 (หมดอายุ 10 ธ.ค. 15:10) แต่ POS ออกบิลด้วยราคาปัจจุบัน 7,560; ตัวตรวจ `base − ส่วนลดรวม == expected_price` ใน `find_suggested_cp_for_discount` / `find_all_matching_coupons_on_smco` ได้ 7,710 − 2,900 = 4,810 จึงตัดทุกชุดทิ้ง
+- **แก้**: `functions/pos/pricing_engine.py` `_find_price_in_cache` ให้คะแนนช่วงวันที่ของราคาเทียบกับ `datetime.now()` (เวลาออกบิล) เสมอ; ลบการอ่าน `cus_purchase_time` ที่ไม่มีผู้ใช้แล้วออก; การตรวจวันที่ของคูปองยังใช้วันสั่งซื้อเหมือนเดิม
+- **เทสต์**: เพิ่ม `test_mnl_002574_price_list_changed_after_order_uses_billing_price` (ข้อมูลจริงจาก `getProductMasterInfoPOSV3.htm`); `test_preselected_coupon_recommendation` 17/17, `test_coupon_date_suggestion` 34/34, `test_realtime_ambiguity_and_remark` 13/13, `test_sonic_blow_cp_selector` 9/9 OK; `test_seller_voucher_pricing` 2 เคสล้มตามเดิม (pre-existing)
+- **jev gate**: 0.89
+- **ยังไม่ได้ทำ**: ยังไม่ได้รันออเดอร์นี้ซ้ำบน SMCO จริง; แถว `MNL-002574` ใน `cp_data.xlsx` ยังมี remark "ไม่มี pattern" ค้างอยู่ (ไม่ได้แตะไฟล์ live)
+
+### [ver5.x.x] - 2026-12-09 (Lazada: แยก ตำบล/อำเภอ/จังหวัด จากที่อยู่ก้อนเดียว ไทย/อังกฤษ; ป๊อปอัปแก้ที่อยู่/SKU เปิดไม่ได้)
+
+- **ปัญหา**: ออเดอร์ `1132257612440226` (ที่อยู่อังกฤษ `857/119 Moo 12 Nong Prue Banglamung Chonburi, 20150`) VAT ไม่พบข้อมูล แล้วตำบล/อำเภอ/จังหวัดว่าง บอทเดาตำบลจาก Google และข้ามการแก้ที่อยู่ลูกค้า
+- **สาเหตุ**: export ของ Lazada ไม่มีช่องตำบลเลย (`billingAddr2` ว่างทุกออเดอร์) และ 8 จาก 42 ออเดอร์ขอใบกำกับไม่มีอำเภอ/จังหวัด; `_split_lazada_address` ยัดที่อยู่เต็มลงช่อง `แขวง/ตำบล` เมื่อไม่มี `·` (GUI แสดงซ้ำ); ตัวหาตำบลเดิมเทียบชื่อไทยเท่านั้น
+- **แก้**:
+  - โมดูลใหม่ `functions/address_resolver.py` (`resolve_address_parts`): กรองตาราง Tambon ด้วยรหัสไปรษณีย์ แล้วจับชื่อตำบล/อำเภอ/จังหวัดทั้งไทยและอังกฤษ (normalize ช่องว่าง เช่น `Banglamung` = `Bang Lamung`) ตำบลที่ชื่อซ้ำอำเภอต้องมี ต./แขวง นำหน้าหรือปรากฏ 2 ครั้ง กำกวมคืน `None`
+  - `order_search` เรียก `_resolve_lazada_address_parts` เติมตำบล/อำเภอ/จังหวัดไทย และให้ GUI ใช้เฉพาะส่วนถนน/บ้านเลขที่
+  - `_split_lazada_address`: ไม่มี `·` ให้ตำบลว่าง แทนการยัดที่อยู่เต็ม
+  - `_address_seperator`: ถ้าลูปเดิมหาตำบลไม่เจอ (รวมกรณีอำเภอ/จังหวัดถูกเติมแล้วแต่ที่อยู่เป็นอังกฤษ) เทียบตารางก่อน ไม่ไป Google ไม่ขึ้น popup และไม่ตั้ง `is_random_subdistrict_used`
+  - `open_edit_address_popup` และ `_build_sku_fix_popup`: `CTkToplevel(self)` -> `CTkToplevel(self.root)` (เดิม `AttributeError: 'MyApp' object has no attribute 'tk'` ทุกครั้งที่กดปุ่ม)
+- **ผลกับไฟล์จริง** (อ่านอย่างเดียว): 22 จาก 24 ออเดอร์ที่ตำบลหรือจังหวัดว่างแยกได้; 2 ออเดอร์ (`1132478471317473`, `1132576892424198`) ไม่มีชื่อตำบลในข้อความ ยังไป Google + เตือนตามเดิม
+- **แก้ตามมา (street ตัดชื่อกลางข้อความ)**: `_remove_unprefixed` ไม่ตัดชื่อตำบล/อำเภอ/จังหวัดที่ไม่มีคำนำหน้า ถ้าชื่อนั้นติดกับคำข้างหน้าและยังมีที่อยู่ต่อท้าย (เป็นส่วนของชื่ออาคาร) ชื่อที่อยู่ท้ายสุดยังตัดเหมือนเดิม เทียบผลทั้ง 42 ออเดอร์ก่อน/หลัง: ตำบล/อำเภอ/จังหวัดไม่เปลี่ยน, street เปลี่ยน 3 ออเดอร์ ดีขึ้นทั้งหมด (`สำนักงานสรรพากรพื้นที่กรุงเทพมหานคร 3` เดิมเหลือ `สำนักงานสรรพากรพื้นที่ 3`; `คอนโดลุมพินีราษฎร์บูรณะ` เดิมเหลือ `คอนโดลุมพินี`) jev gate 0.92
+- **แก้ตามมา (`/` ค้างท้าย street)**: ที่อยู่แบบ `ถนน · ตำบล/ English` ตัดชื่อแล้วเหลือ ` /` ท้าย ตอนนี้ตัด `/` ที่หัว/ท้าย street ออก (`/` กลางข้อความ เช่น `8/282`, `24/7 coffee shop` ยังอยู่) เทียบ 42 ออเดอร์: street เปลี่ยน 16 ออเดอร์ ทุกรายการเปลี่ยนแค่ตัด ` /` ท้าย ตำบล/อำเภอ/จังหวัดไม่เปลี่ยน jev gate 0.94
+- **ข้อจำกัดที่รู้แล้ว ยังไม่แก้**: ลูปเดิมของ `_address_seperator` เลือกตำบลที่ชื่อซ้ำอำเภอผิดเมื่อข้อความมีชื่ออำเภอ (ไม่แตะเพราะเป็นเส้นทางของออเดอร์ที่ข้อมูลครบ); ไฟล์ `Laz.order.toship...xlsx` ที่สร้างก่อนแก้ยังว่างอยู่จนกว่าบอทเปิดออเดอร์หรือแปลงไฟล์ใหม่
+- **เทส**: `tests/test_address_resolver.py` (ใหม่) + Lazada/VAT เดิม: 59 เคสผ่าน; เทสไฟล์จริง (33 เคส) ผ่าน env `AUTOPAGE_LAZ_ORIGINAL`; ป๊อปอัปแก้ที่อยู่ทดสอบเปิดบน Tk ซ่อนหน้าต่างแล้ว ป๊อปอัป SKU ยังไม่ได้ทดสอบเปิดจริง
+- **jev gate**: resolver 0.90, `_split_lazada_address` 0.84, fallback ก่อน Google 0.93, ป๊อปอัป 0.71 (ต่ำกว่าเกณฑ์ ผู้ใช้สั่งแก้)
+
+### [ver5.x.x] - 2026-12-09 (VAT lookup ที่อยู่ไม่ครบ: ถอยไปใช้ที่อยู่จาก Excel, ไม่ cache, ไม่เลือกจังหวัดรายการแรกในขั้นแก้ไขที่อยู่)
+
+- **ปัญหา**: `get_vatinfo_data` เลือกเส้นทางด้วย `if bool(result) == False` เท่านั้น ผล VAT ที่ตอบกลับมา (truthy) แต่ `provnam`/`ampnam`/`tamnam` ว่าง จึงถูกใช้เป็นที่อยู่ ทำให้ `province`/`district`/`sub_district` ที่ส่งให้ dropdown เป็นค่าว่าง ตั้ง dropdown ไม่ได้
+- **แก้**:
+  - `functions/lazada_data.py`: `remember_tax_info(cache, tax_num, tax_info)` (ใหม่) เก็บลง cache เฉพาะผลที่ `source == 'vatinfo'` และที่อยู่ครบ; ค่าคงที่ `TAX_INFO_SOURCE_VAT` / `TAX_INFO_SOURCE_EXCEL`
+  - `autopage_MKII_ver5.x.x.py` `get_vatinfo_data`: เงื่อนไขเลือกเส้นทางเปลี่ยนเป็น `if not is_complete_tax_address(result)` ผล VAT ที่ที่อยู่ไม่ครบจึงถอยไปใช้ `manual_result_strcuture` (ที่อยู่จาก Excel) เหมือนกรณีหาไม่เจอ; ติด key `source` ให้ผลลัพธ์ทั้งสองเส้นทาง
+  - `autopage_MKII_ver5.x.x.py` `addCustomer('tax_laz')`: ใช้ `remember_tax_info` แทนการเช็ค `is_complete_tax_address` ตรงๆ ผลที่มาจาก Excel fallback จึงไม่ถูก cache ใต้เลขผู้เสียภาษี (เดิมถ้าที่อยู่ Excel ครบจะถูก cache แล้วรั่วไปออเดอร์ถัดไปที่เลขเดียวกัน)
+  - `autopage_MKII_ver5.x.x.py` `_fill_address_revision_form`: บล็อกจังหวัดข้ามการ click/พิมพ์/ENTER เมื่อค่าว่าง (`is_blank_search_value`) พร้อม `logger.warning` เดิมพิมพ์ว่างแล้วกด ENTER จะได้จังหวัดรายการแรกของ dropdown (ปิดงานค้างจาก changelog 2026-12-04)
+- **ชื่อจดทะเบียนยังใช้ของ VAT**: เมื่อ VAT ตอบชื่อมาแต่ที่อยู่ไม่ครบ จะทิ้งแต่ที่อยู่ ชื่อยังใช้ของ VAT และยังผ่านการเติมช่องว่างหลัง `บริษัท`/`ห้างหุ้นส่วนจำกัด` ตามเดิม (ย้ายบล็อกนั้นออกมาคุมด้วย `if vat_name:`) กรณี VAT ไม่ตอบอะไรเลยพฤติกรรมไม่เปลี่ยน
+- **ไม่แตะ**: `select_li_from_dropdown`, dropdown ของเส้นทางเพิ่มลูกค้าใหม่, การเลือกรหัสไปรษณีย์, การเลือกลูกค้า และเส้นทางกดบันทึก; บล็อกอำเภอ/ตำบลในขั้นแก้ไขที่อยู่ไม่ถูกครอบ เพราะผ่าน `select_li_from_dropdown` ที่ raise `AddressDropdownNoMatchError` อยู่แล้ว ครอบเพิ่มจะลบเส้นทาง fail ของ auto invoice
+- **ข้อสำคัญ**: jev gate ของการแก้นี้ได้ 0.42 → 0.65 → 0.52 บนคำถามรวม (safe และคงพฤติกรรมเดิม) ซึ่งเป็นคำถามแบบ compound ที่ AGENTS.md ระบุว่าไม่ควรถาม jev; คำถามที่แยกเป็นข้อเดียวได้ 0.96 (ปิดบั๊ก), 0.91 (ผล VAT ที่ครบพฤติกรรมเดิม), 0.09 (cache รั่ว) และข้อ 0.47 (ลบเส้นทาง error เดิมหรือไม่) ยืนยันด้วยการอ่านโค้ดว่าไม่ลบ
+- **เทสต์**: `tests/test_vat_address_fallback.py` (ใหม่, 14 เคส), `tests/test_lazada_data.py` (7 เคส), `tests/test_lazada_address_guards.py` (7 เคส) รวม 28 เคส OK; `py_compile` OK (SyntaxWarning `break`/`continue` ใน `finally` ที่บรรทัด ~7745 มีอยู่ก่อนแล้ว ไม่ใช่จากการแก้นี้); ตรวจคุณภาพเทสต์ด้วยการใส่บั๊กกลับ 3 แบบ (cache ผล Excel, cache ตำบลว่าง, นับช่องว่างเป็นมีค่า) เทสต์จับได้ทั้ง 3 แบบ
+- **ยังไม่ได้ทำ**: ยังไม่ได้ทดสอบ end-to-end ใน GUI กับ SMCO จริง; ยังไม่มีเลขผู้เสียภาษีตัวอย่างที่ VAT ตอบที่อยู่ไม่ครบมายืนยันบนหน้าจอจริง; การเลือกเส้นทางใน `get_vatinfo_data` เองยังไม่มีเทสต์อัตโนมัติ (ต้องใช้ Tk/DataFrame) ตรวจด้วยการอ่าน diff เท่านั้น
+
+### [ver5.x.x] - 2026-12-09 (ซิงก์ลูกค้าไม่เคยทำงานจริง: อ่านรหัสจาก dropdown ที่มีเครื่องหมาย ×)
+
+- **ปัญหา**: textContent ของ `#select2-memberSearch-container` เริ่มด้วยปุ่มลบ `×` (`select2-selection__clear`) เช่น `×cx200600023450-...` แต่ `sync_selected_customer_record_safe` ใช้ `re.match(r'\s*(C\w+)-')` ซึ่งไม่ match ทำให้ log ขึ้น `sync customer record skipped` ทุกออเดอร์ (พบจากออเดอร์ `261202RKWJEYWP`) ผลคือการซิงก์ชื่อ/branchCode ไม่เคยทำงานจริง
+- **แก้**: `functions/customer_name.py` `customer_code_from_label(label)` (ใหม่) ใช้ `re.search(r'^\s*\W*([A-Za-z][A-Za-z0-9]*)-')` รองรับรหัสทุกรูปแบบ (เช่น `C2606251124`, `C000002`, `cx200600023450`, `CX...`) และ `×` นำหน้า; `selected_label_is_ok` ตัด prefix รหัสด้วย pattern เดียวกัน; `autopage_MKII_ver5.x.x.py` `sync_selected_customer_record_safe` ใช้ helper นี้แทน regex เดิม
+- **หมายเหตุ**: jev gate ได้ 0.69 (ต่ำกว่าเกณฑ์ 0.80) ผู้ใช้ยืนยันให้แก้ต่อ
+- **เทสต์**: `tests/test_customer_hq_select.py` ผ่าน 37 เคส (รวม `TestCustomerCodeFromLabel` 4 เคส); `tests/test_customer_edit_info.py` ผ่าน
+- **ผลกระทบ**: หลังแก้ การซิงก์จะทำงานจริงในออเดอร์ที่ไม่ข้าม และอาจบันทึกข้อมูลลูกค้าบน SMCO
+- **ยังไม่ได้ทำ**: ยังไม่ได้รันกับ SMCO จริงหลังแก้รอบนี้
+- **ข้อจำกัดที่ยอมรับ (ค้างไว้ก่อน)**: ป้ายลูกค้าที่วงเล็บสาขาไม่ครบ เช่น `(สำนักงานใหญ่` หรือ `สำนักงานใหญ่)` จะไม่ถูกเลือก (ไม่เติมวงเล็บให้) และถ้าไม่มีรายการอื่นที่ตรง จะไปเส้นทางเพิ่มลูกค้าใหม่ ผู้ใช้ให้ค้างไว้จัดการทีหลัง
+- **หมายเหตุรายการ Lost Data**: รายการ `Z1`–`Z17` (`... (Lost Data)`) ไม่ใช่ลูกค้าที่ใช้งานจริง (ค้นด้วยรหัสแล้วไม่มีผลตอบกลับจาก server) และชื่อไม่ตรงกับออเดอร์จึงไม่ถูกเลือก; `customer_code_from_label` แยกรหัสที่ขีดแรก จึงไม่จำเป็นต้องรองรับรหัสที่มีขีดอยู่ข้างใน
+
+### [ver5.x.x] - 2026-12-08 (ลูกค้าบุคคล (Personal) ไม่ถูกเขียน branchCode 00000; แก้ปุ่มเลือกรายการลูกค้าให้คลิกใน memberSearch; ข้ามการเปิดหน้าลูกค้าเมื่อชื่อ/สาขาถูกแล้ว)
+
+- **ปัญหา 1 (Personal)**: ออเดอร์สาขาย่อยที่คอลัมน์ `รหัสประจำสาขา` ว่าง (ลูกค้าบุคคล) ถูกมองเป็นสำนักงานใหญ่ เพราะ `find_branch("nan")` คืน `สำนักงานใหญ่` ทำให้ sync เขียน `branchCode = 00000` และบันทึก ทั้งที่ควรไม่แตะ branchCode
+- **ปัญหา 2 (เลือกรายการผิด)**: `select_cus_name_from_lis` หาชื่อที่ตรงได้ถูกต้อง แต่คลิกด้วย XPath แบบ absolute `/html/body/span/span/span[2]/ul/li[i+1]` ซึ่งไม่ใช่ list ของ `#select2-memberSearch-results` ทำให้วนลูป `No customer found` ไม่รู้จบ
+- **แก้**:
+  - `functions/customer_name.py` `expected_branch_code(branch_type, effective_branch, shopee_branch_code=None)`: สาขาย่อยที่รหัสประจำสาขาว่าง = Personal คืน `''` (ไม่ใช้ค่า fallback ของ `find_branch`)
+  - `autopage_MKII_ver5.x.x.py` `sync_selected_customer_record`: ส่งค่า `รหัสประจำสาขา` ของแถวออเดอร์เข้า `expected_branch_code`
+  - `autopage_MKII_ver5.x.x.py` `select_cus_name_from_lis`: คลิก li ด้วย `//ul[@id='select2-memberSearch-results']/li[i+1]` (3 จุด)
+  - `functions/customer_name.py` `selected_label_is_ok(label, desired_name, branch_type, effective_branch, shopee_branch_code)` (ใหม่): ตรวจ label หลังเลือกว่าชื่อหลักและวงเล็บสาขาตรงกับออเดอร์
+  - `autopage_MKII_ver5.x.x.py` `sync_selected_customer_record_safe`: ถ้า `selected_label_is_ok` เป็นจริง จะข้ามการเปิดหน้าลูกค้า (log `ข้ามการซิงก์หน้าลูกค้า`); ถ้าไม่จริงหรือเช็คไม่ได้ จะซิงก์ตามเดิม
+- **ข้อควรทราบ**: ออเดอร์ที่ถูกข้ามจะ **ไม่ตรวจ branchCode** โค้ดตรวจ branchCode ใน `sync_selected_customer_record` ยังคงอยู่ แต่ไม่ถูกเรียกสำหรับออเดอร์ที่ข้าม เป็นการตัดสินใจของผู้ใช้เพื่อความเร็ว และจะหาแหล่งข้อมูลสาขาอื่นมาแทนในภายหลัง
+- **เทสต์**: `tests/test_customer_hq_select.py` ผ่าน 33 เคส (รวม `TestPersonalCustomer`, `TestSelectedLabelSkip`, `TestResolverSaveLocator`); `tests/test_customer_edit_info.py` ผ่าน
+- **ยังไม่ได้ทำ**: ยังไม่ได้รันกับ SMCO จริงหลังการแก้รอบนี้; การทดสอบกับ SMCO จริงทั้ง 124 เลขผู้เสียภาษีทำได้เพียงบางส่วน (เคสที่ 1 `0105568237297` -> `C2606251124` ผ่านขั้นตอนเลือกและซิงก์แบบ dry-run โดยบล็อกการบันทึก); ยังไม่กดบันทึกลูกค้าใดบน 8989
+
+### [ver5.x.x] - 2026-12-08 (เลือกลูกค้า HQ ผิด + ซิงก์ชื่อ TH/EN และ branchCode หลังเลือกลูกค้า)
+
+- **ปัญหา**: ออเดอร์ 261203VPTRKQPT (ขอใบกำกับสำนักงานใหญ่) เคยเลือกลูกค้า `บริษัท เกษมกิจ จำกัด (โรงแรมเคปภูดู)` เพราะเส้นทาง HQ ของ `select_cus_name_from_lis` คลิกรายการแรกที่มีชื่อบางส่วนและไม่มี `สาขา+เลข 5 หลัก` ทำให้วงเล็บชื่อโรงแรมที่ไม่มีเลขสาขาผ่านไปได้ ลูกค้า `C2512101353` ยังมี Name TH/EN เป็น `บริษัท เกษมกิจ จำกัด ( สำนักงานใหญ่)` (มีช่องว่างในวงเล็บ) และ branchCode `00028` ทั้งที่สำนักงานใหญ่คือ `00000`
+- **แก้**:
+  - `functions/customer_name.py`: `is_hq_customer_match` / `is_hq_candidate` / `customer_core_key` (เส้นทาง HQ ต้องชื่อหลักตรงเป๊ะ และวงเล็บต้องเป็นสำนักงานใหญ่หรือไม่มีวงเล็บ); `fix_branch_label_spacing` (ตัดช่องว่างทั้งหมดในวงเล็บสาขา); `fix_branch_number_in_name` (เลขหลังคำว่า สาขา ในวงเล็บให้ตรงกับรหัสสาขาที่ออเดอร์ใช้จริง เฉพาะสาขาย่อยรหัส 5 หลักที่ไม่ใช่ 00000); `expected_branch_code` (รับค่า `tax_branch_num`: สำนักงานใหญ่ -> `00000`); `plan_customer_record_fix` (ตั้ง Name EN ให้เท่ากับ TH เสมอ)
+  - `autopage_MKII_ver5.x.x.py` `select_cus_name_from_lis`: เส้นทาง HQ ใช้ `is_hq_customer_match` แทน `not re.search(r"สาขา.*?\d{5}")`; เก็บ `desire_raw` ก่อนตัดคำ
+  - `autopage_MKII_ver5.x.x.py` `get_customer_name_ready`: หลังคลิกเลือกลูกค้าแล้วเรียก `sync_selected_customer_record_safe()` (ครอบ error, บันทึก `SYNCED` / `SYNC_FAILED`, สลับกลับ tab POS เสมอ)
+  - `sync_selected_customer_record` (ใหม่): เปิดหน้าลูกค้าด้วย `get_tabs` / `open_customer_edit_page` / `direct_to_customer_info` (path เดียวกับ `duplicated_cus_name_resolver`), กดแก้ไข, อ่าน `input[ng-model='storeModel.nameTh']` / `nameEn` / `input#branchCode`, คำนวณ changes แล้วบันทึกเฉพาะเมื่อมีค่าต่าง
+  - ปุ่มบันทึก: ใช้ relative locator `//div//a[@id='createButton' and @ng-click='save()']` ทั้งใน `sync_selected_customer_record` และ `duplicated_cus_name_resolver` (แทน absolute xpath ที่ชี้ไปยังลิงก์ที่ซ่อนอยู่)
+- **ลำดับความสำคัญ**: `tax_branch_num` เป็นค่าที่ออเดอร์ใช้จริง และอาจถูกทับด้วยหมายเหตุลูกค้า (`note_extractor`) ซึ่งเป็นค่าที่ลูกค้ากรอกล่าสุด ส่วนคอลัมน์ `รหัสประจำสาขา` ในตารางเป็นค่าเก่าที่ค้างไว้ จึงไม่ใช้คอลัมน์นี้โดยตรงกับ sync
+- **ข้อสำคัญ**: jev gate ของการเขียนข้อมูลลูกค้าอัตโนมัติได้ 0.23 ก่อนผู้ใช้ตัดสินใจให้ทำอัตโนมัติทุกออเดอร์ (ไม่เปลี่ยนเลขในชื่อในรอบนั้น); การเปลี่ยนเลขสาขาในชื่อได้ 0.79 แล้วแคบขอบเขตเป็น 0.95 ก่อนแก้; การใช้ `tax_branch_num` แทนคอลัมน์ค้างเก่าได้ 0.95
+- **เทสต์**: `tests/test_customer_hq_select.py` (fake driver; ไม่แตะ SMCO จริง) ผ่านทั้งหมด รวม `TestBeforeAfterReport` (ค่าคาดหวัง / ก่อนเปลี่ยน / หลังเปลี่ยน ของ 4 เคส sync) และ `TestResolverSaveLocator`; `tests/test_customer_edit_info.py` ผ่าน
+- **ยังไม่ได้ทำ**: ยังไม่ได้บันทึกค่าใดบน 8989 ยังไม่ได้ทดสอบ end-to-end ใน GUI กับ SMCO จริง; ทดสอบจริงกับ `C2512101353` ทำแบบกรอกค่าในฟอร์มเท่านั้น ยังไม่กดบันทึก
+- **ข้อควรทราบ**: กฎตัดช่องว่างในวงเล็บสาขาทำให้ `(สาขา 00006)` กลายเป็น `(สาขา00006)`; เลขสาขาที่อยู่นอกวงเล็บ (เช่น `(โรงแรม ...) สาขาที่ 00001`) ไม่ถูกเปลี่ยน; `note_extractor` ที่ทับ `tax_branch_num` เป็นพฤติกรรมที่ตั้งใจ
+
+### [ver5.x.x] - 2026-12-04 (แก้ที่อยู่ลูกค้า Lazada: ไม่ cache ค่าว่าง VAT, ไม่เลือกรายการแรกเมื่อค่าที่จะเลือกว่าง)
+
+- **ปัญหา**: ค่าตำบล/อำเภอว่างทำให้ `Typed ''` แล้วกด ENTER เลือกรายการแรกใน dropdown ค่า VAT ที่ได้จากเส้นทาง fallback ถูก cache ไว้ใน `self.tax_info` จึงใช้ค่าว่างซ้ำกับออเดอร์ถัดไปที่เลขผู้เสียภาษีเดียวกัน
+- **แก้**:
+  - `addCustomer('tax_laz')`: cache ผล VAT เฉพาะเมื่อจังหวัด/อำเภอ/ตำบลครบ (`is_complete_tax_address`)
+  - `select_li_from_dropdown`: ถ้าค่าที่จะเลือกว่าง จะ raise `AddressDropdownNoMatchError` ก่อนพิมพ์หรือกด ENTER (`is_blank_search_value`) ออเดอร์ auto invoice จะหยุดผ่านเส้นทาง error เดิม
+  - `get_res_vatinfo`: ตั้งค่าเริ่มต้น `status` และ `output` ก่อน loop กัน NameError/UnboundLocalError
+- **ข้อควรทราบ**: เลขผู้เสียภาษี `0833555001488` ที่ทดสอบได้ผล VAT ครบ (ภูเก็ต/เมืองภูเก็ต/วิชิต/83000) จึงไม่ได้รับผลจากการแก้นี้
+- **ข้อสำคัญ**: jev gate ของการแก้นี้ได้ 0.81 (ผ่านเกณฑ์)
+- **เทสต์**: `tests/test_lazada_address_guards.py` (7 เคส) และชุด test ที่เกี่ยวข้องผ่านทั้งหมด
+- **ยังไม่ได้ทำ**: ทดสอบ end-to-end ใน GUI กับ SMCO จริง; เส้นทางจังหวัดในขั้นแก้ไขที่อยู่ยังกดกรอกตรงๆ โดยไม่ผ่าน `select_li_from_dropdown` (แยกเป็นงานถัดไป)
+
+### [ver5.x.x] - 2026-12-04 (Lazada รหัสไปรษณีย์กลายเป็น '10330.0': ใช้ billingPostCode และ helper normalize_postcode)
+
+- **ปัญหา**: `group_by_order` อ่าน `billingAddr5` ซึ่งมีค่าว่าง ทำให้ pandas อ่านเป็น float แล้ว `astype(str)` ได้ `10330.0` จึงไม่ตรงกับตัวเลือกใน dropdown ของ SMCO. ไฟล์ตัวอย่างยืนยัน: `billingAddr5` ว่าง 472 จาก 1,890 แถว ส่วน `billingPostCode` เป็นจำนวนเต็มครบทุกแถว และตรงกับ `billingAddr5` ทุกแถวที่มีค่า
+- **แก้**:
+  - `functions/lazada_data.py` (ใหม่): `normalize_postcode(value)` คืนข้อความรหัสไปรษณีย์ (ค่าว่างคืน `''`, `10330.0` -> `10330`)
+  - `autopage_MKII_ver5.x.x.py` `group_by_order`: ใช้ `billingPostCode` เป็นรหัสไปรษณีย์ของ Lazada (ถ้าไม่มีคอลัมน์นี้จึงใช้ `billingAddr5` เดิม)
+- **ผลต่อพฤติกรรม**: แถวที่ `billingAddr5` ว่างแต่ `billingPostCode` มีค่า (472 แถวในไฟล์ตัวอย่าง) จะได้รหัสไปรษณีย์แล้ว การหาตำบลและการเลือกรหัสใน dropdown ของ SMCO จะทำงานในแถวเหล่านี้ และในโหมดออกใบกำกับอัตโนมัติ ถ้ารหัสไม่มีใน dropdown กระบวนการจะหยุด ผู้ใช้ต้องจัดการเอง (ติดต่อลูกค้าหรือแจ้งฝั่ง DB ให้เพิ่มที่อยู่)
+- **ข้อสำคัญ**: jev gate ให้ 0.63 (ต่ำกว่าเกณฑ์ 0.80) ผู้ใช้ยืนยันรับผลข้างต้นแล้วจึงแก้
+- **เทสต์**: `tests/test_lazada_data.py` (7 เคส) และ `tests/test_customer_name.py` ผ่านทั้งหมด (16 เคส) จำลองขั้นตอนบนไฟล์ตัวอย่าง: 1,177 ออเดอร์ ไม่มี `.0` และไม่มีค่าว่าง
+- **ยังไม่ได้ทำ**: ทดสอบ end-to-end ใน GUI กับ SMCO จริง; `billingPhone` และ `taxCode` ยังใช้ `astype(str)` แบบเดิม (ไฟล์ตัวอย่างนี้ไม่มีค่าว่างในสองคอลัมน์นี้)
+
+### [ver5.x.x] - 2026-12-04 (แยกสูตรชื่อลูกค้าเป็น helper ตาม marketplace; Lazada ไม่แปลชื่อ)
+
+- **เหตุผล**: สูตรชื่อลูกค้าอยู่ inline ในไฟล์หลัก ทดสอบยาก และ Lazada ต่างจาก Shopee (template กลาง). คอลัมน์ `ชื่อผู้ใช้ (ผู้ซื้อ)` แปลไม่ได้แล้ว ส่วน `ชื่อ` มีทั้งไทยและสากลและ NLP ไทยใน SMCO เลือกลูกค้าได้แม่นขึ้น
+- **แก้**:
+  - `functions/customer_name.py` (ใหม่): `build_customer_name(marketplace, data, masked_name, masked_tel, translate_fn)` และ `skip_translation_for(marketplace)`
+  - SHOPEE: พฤติกรรมเดิมทุกประการ (แปล `ชื่อ`; ถ้าพังต่อด้วย `ชื่อผู้ใช้ (ผู้ซื้อ)` + ชื่อ mask + เบอร์)
+  - LAZADA: ใช้เฉพาะ `ชื่อ` (ตัดช่องว่างเกินและ zero-width space) ไม่แปล ไม่ fallback ไป `ชื่อผู้ใช้ (ผู้ซื้อ)` ค่าที่ไม่ใช่ string คืนค่าว่าง
+  - `autopage_MKII_ver5.x.x.py`: บล็อก inline แทนด้วยการเรียก helper; `cus_name_simplifyer` ข้าม translator เมื่อเป็น LAZADA
+- **เทสต์**: `tests/test_customer_name.py` (9 เคส: Shopee เดิม, fallback, Lazada ไม่แปล/ไม่ใช้ username/ค่า NaN, skip เฉพาะ Lazada). รัน `test_customer_name`, `test_name_translator`, `test_tax_name_formatting` ผ่านทั้งหมด (21 เคส)
+- **ยังไม่ได้ทำ**: ทดสอบ end-to-end ใน GUI กับออเดอร์ Lazada จริง; `cus_name_simplifyer` ยังกรองอักขระที่ไม่ใช่ ASCII/ไทยเหมือนเดิม ต้องยืนยันว่าชื่อที่เป็นภาษาอื่นยังเลือกใน SMCO ได้
+
+### [ver5.x.x] - 2026-12-04 (issue #7: กดปุ่มเขียวซ้ำหลัง popup ไม่มีเลขบิลต้อง verify ก่อน — strict mode เฉพาะ dev)
+
+- **ปัญหา** (UAT order `1131227000709899`, เป้า 1081 / POS รวม 1080): `#ripCash00` มี `ng-blur` (`calPayment`) ที่เขียนยอด POS ทับตอน Selenium click ทำให้ช่องเสียโฟกัส และใน `final_popup_handler` กรณี popup ไม่มีเลขบิล บอทกด OK แล้วกด `#btnPayment` ซ้ำโดยไม่ verify
+- **แก้** (`functions/pos/payment_handler.py`):
+  - `POSPaymentHandler(bot, strict_green_button=False)` ค่าเริ่มต้นคงพฤติกรรมเดิม (ไฟล์ LITE ที่ deploy แล้วใช้ `POSPaymentHandler` ตัวเดียวกัน จึงไม่เปลี่ยน)
+  - `autopage_MKII_ver5.x.x.py` เปิด `strict_green_button=True`: กดซ้ำผ่าน `_verified_green_retry()` ซึ่ง verify หน้าท้ายก่อนทุกครั้ง กดเฉพาะเมื่อ `all_ok` และแจ้ง GUI พร้อมชื่อช่องที่ไม่ผ่านเมื่อไม่กด
+- **ยังไม่ได้ทำ**:
+  - `verify_final_page_elements` ยังใช้ Change = 0 เป็นเงื่อนไข (เข้มกว่า ADR-0001 ตัวอักษร จึงคงไว้; ต้องตัดสินเรื่องนิยามกับ ADR)
+  - issue #6 (`sale_price` ของแถวใหม่ใน `record_pos_cart_summary_to_excel` ควรเป็นราคาออเดอร์) ยังไม่แก้ เพราะเปลี่ยนการจับคู่แถวและยังไม่ผ่านเกณฑ์ jev
+  - การกดเขียวด้วยเมาส์ของคนบนหน้าเว็บ บอทควบคุมไม่ได้
+- **ทดสอบ**: `tests/test_final_page_validator.py` คลาส `TestGreenButtonRetryGuard` 5 เคส (Receive 1080 หลัง blur, Change 1.00 ค้าง, ปุ่มซ่อน, ตรงเป้า 1081 กดหนึ่งครั้ง, ค่าเริ่มต้นยังกดซ้ำแบบเดิม) รันจาก root ผ่าน 30/30 ในไฟล์นี้
+
+### [ver5.x.x] - 2026-12-01 (seller voucher ระดับออเดอร์: นับครั้งเดียว และไม่เดาว่าเป็นของ SKU ไหน)
+
+- [X] **[ออเดอร์หลาย SKU ที่มี seller voucher ระดับออเดอร์ถูกหักเข้า SKU สูงสุดโดยไม่มีหลักฐาน]**:
+  - **เหตุผล**: voucher ระดับออเดอร์ไม่ได้ระบุว่าเป็นของ SKU ไหน กฎเดิมหักเข้า SKU ที่ยอดสูงสุด ทำให้ expected ของ CO6-011872 เป็น 16,340 แทน 16,390 (ออเดอร์ 261130KJW8AS4F)
+  - **หมายเหตุ**: การนำเข้าปัจจุบันส่ง voucher เป็นยอดระดับออเดอร์ ไม่ได้ใส่ในรายการสินค้า ดังนั้นการนับค่าซ้ำข้ามแถวที่เพิ่มไว้เป็นการป้องกันเท่านั้น ไม่ใช่บั๊กที่เกิดจริง
+  - **เพิ่มเติม**: log สรุปออเดอร์แสดง seller voucher ระดับออเดอร์ และ expected ราย SKU; ป้ายบรรทัดยอดก่อนหัก voucher แก้ให้ตรงกับค่าที่แสดง
+  - **แก้** (`functions/pos/pricing_engine.py` ใน `OrderFinancials.recalculate`): ค่าที่ไม่ใช่ศูนย์เท่ากันทุกแถว (มากกว่า 1 แถว) นับเป็นยอดระดับออเดอร์ครั้งเดียว; SKU เดียวหักเข้า SKU นั้น; หลาย SKU ไม่หักเข้า SKU ใด (ยอดยังหักที่ `final_billing_price` และแจ้งผ่าน S.V.Notice)
+  - **เทสต์**: `tests/test_seller_voucher_order_level.py` (5 เคส); `tests/test_seller_voucher_pricing.py` แก้ `test_order_financials_order_level_seller_voucher_fallback` ให้ยืนยันพฤติกรรมใหม่ (ไม่หักเข้า SKU แพงสุด)
+  - **ผลเทสต์**: `test_seller_voucher_pricing` เหลือ 2 เคสที่ล้มอยู่ก่อนแล้ว (ตามรายการ pre-existing); `test_final_page_validator` และ `test_preselected_coupon_recommendation` ผ่าน
+  - **ข้อจำกัด**: ยังไม่ได้ทดสอบบน SMCO จริงกับออเดอร์หลาย SKU; `test_realtime_ambiguity_and_remark` ล้มจากการ import `functions` ไม่เกี่ยวกับการแก้นี้
+  - **เอกสาร**: ADR-0006 (แทนที่ ADR-0005) และ GLOSSARY
+
+### [ver5.x.x] - 2026-12-01 (แปลชื่อลูกค้าด้วย translators/alibaba แทน deep-translator)
+
+- [X] **[แปลชื่อลูกค้าที่ deep-translator โดน rate limit และ googletrans 3.0.0/4.0.2 ใช้ไม่ได้]**:
+  - **เหตุผล**: deep-translator ตอบ `TooManyRequests` ทุกคำขอ; googletrans 3.0.0 พังที่ detect; googletrans 4.0.2 คืนข้อความเดิมโดยไม่แปล (ดู issue #5)
+  - **แก้**: logic ย้ายไป `functions/name_translator.py` (`translate_name`) ใช้ `translators` 6.0.4 backend `alibaba` (ไม่ต้องใช้ API key) เมธอด `MyApp.translator` เรียก `translate_name` คืนชื่อเดิมเมื่อแปลพังหรือผลว่าง `requirements.txt` เปลี่ยนจาก `deep-translator==1.11.4` เป็น `translators==6.0.4`
+  - **เทสต์**: `tests/test_name_translator.py` (6 เคส: ชื่อใช้ได้ไม่เรียกแปล, ชื่อต่างประเทศถูกแปล, error/ผลว่าง/None คืนชื่อเดิม)
+  - **ข้อจำกัด**: เป็น endpoint ฟรีที่ไม่เป็นทางการ อาจถูกบล็อก; ชื่อลูกค้าถูกส่งไปยังบริการของ Alibaba ต้องตรวจนโยบายข้อมูลก่อนใช้งานจริง; ทดสอบการแปลจริงกับ Alibaba แล้ว (ชื่อไทย "สมชาย ใจดี" → "Somchai Jaidee") แต่ยังไม่ได้ทดสอบในแอป GUI
+
+### [ver5.x.x] - 2026-11-30 (must-fix จาก review PR #1: ราคาสตางค์, ยอด POS ไม่รู้, .bak, dialog บนเธรด UI)
+
+- [X] **[verify_item_price ตัดสตางค์ทิ้ง]**: `split('.')[0]` ทำให้ "1,234.50" เป็น 1234 แก้เป็นคงทศนิยม (`functions/product_manager.py`) เทสต์: `test_satang_is_kept`
+- [X] **[ยอด POS คำนวณไม่ได้ เดิมแจ้งเตือนจากเธรดบอทแล้วให้ผ่าน]**: `check_and_prompt_price_mismatch` ส่งเคสนี้เข้า `prompt_price_mismatch_dialog` ที่รันบนเธรด UI และรอผู้ใช้ตอบ dialog มี `pos_unknown` เพื่อแสดงว่า "คำนวณไม่ได้" แทนตัวเลข (`functions/pos/payment_handler.py`) เทสต์: `test_unknown_pos_total_and_no_sku_opens_dialog_not_messagebox`
+- [X] **[.bak ถูกทับด้วยไฟล์เสีย]**: `_commit_with_backup` สำรองเฉพาะเมื่อไฟล์จริงเป็น xlsx ที่สมบูรณ์ (`functions/accel_mode.py`) เทสต์: `test_commit_does_not_overwrite_good_bak_with_corrupt_live_file`
+- [X] **[restore ตอนอ่านทับไฟล์ที่กำลังถูกเขียน]**: การอ่านจะคืนค่าจาก .bak เฉพาะเมื่อไฟล์เสียและไม่ถูกแก้ไขมาอย่างน้อย 5 วินาที (`restore_accel_backup_if_corrupt(min_age_s=5.0)`) การบันทึกและ default ไม่เปลี่ยน เทสต์: `test_restore_skipped_for_fresh_corrupt_file_when_min_age_set`, `test_restore_old_corrupt_file_when_min_age_set`
+- [X] **[ลบ dead ternary `diff_sign`]**: ค่า diff ถูกส่งไปข้อความตรงๆ อยู่แล้ว
+
+- **ยังไม่ได้ทำ**: ย้อน googletrans/httpcore กลับ (`autopage_MKII_ver5.x.x.py`) ยังไม่ผ่าน jev gate (0.69) รอยืนยันก่อน; ยืนยันพฤติกรรม SMCO ที่ onblur ปรับค่า target กับหน้าจริงก่อนจัดการ `change_disagrees`
+
+### [ver5.x.x] - 2026-11-30 (verify_item_price อ่านราคาจาก textContent เมื่อ .text ว่าง)
+
+- [X] **[Price mismatch จากหน้า Payment: `pos_prices` ว่าง ทำให้ราคาเป็น NOT_FOUND]**:
+  - **เหตุผล**: `check_and_prompt_price_mismatch` เรียก `verify_item_price` ตอนอยู่หน้า Payment ซึ่งแถวสินค้าถูกซ่อน (ng-hide) ทำให้ `.text` ของ element ราคาเป็น `''` ทุกแถว เกิด `could not convert string to float: ''` แล้ว `pos_prices = {}` (ขณะที่ `verify_item_qty` อ่าน qty ได้เพราะใช้ `textContent` อยู่แล้ว)
+  - **แก้** (`functions/product_manager.py`): เพิ่ม `_read_text(el)` อ่าน `.text` ก่อน ถ้าว่างจึง fallback เป็น `textContent`; ใช้กับ SKU, qty, ราคาใน `verify_item_price` — ถ้า `.text` อ่านได้ผลลัพธ์เหมือนเดิมทุกประการ, XPath และการคำนวณราคา/หารด้วย qty ไม่เปลี่ยน
+  - **เทสต์**: `tests/test_verify_item_price_hidden_text.py` (4 เคส: ซ่อนแล้วอ่านจาก textContent, `.text` อ่านได้ไม่เปลี่ยน, qty หารราคาถูก, ว่างทั้งคู่ยังเป็น NOT_FOUND); `test_final_page_validator` (24) และ `test_price_mismatch_summary` (6) ผ่าน
+  - **ข้อจำกัด**: ยังไม่ได้ยืนยันกับ DOM จริงของหน้า Payment; fallback ใช้ textContent ซึ่งอาจรวมข้อความที่ซ่อนอยู่ใน element ราคา ต้องตรวจบนเครื่องจริงก่อนปิดงาน
+  - **หมายเหตุ**: รันเทสต์ที่พิมพ์ภาษาไทยบน Windows ต้องตั้ง `PYTHONUTF8=1` ไม่เช่นนั้น stdout เป็น cp1252 แล้วเทสต์ล้มด้วย `UnicodeEncodeError` (ไม่เกี่ยวกับโค้ด)
+
+### [ver5.x.x] - 2026-11-24 (Accel Processed_Logs viewer, .bak-safe Accel writes)
+
+- [X] **[Accel: หน้าต่างดู Processed_Logs (อ่านอย่างเดียว)]**:
+  - **เหตุผล**: ดูผลการออกบิล (bill_no, price, sn, tracking) โดยไม่ต้องเปิด xlsx ด้วย Excel/LibreOffice ซึ่งเสี่ยงให้ไฟล์เสียและเปิดช้า
+  - **แก้**: `functions/accel_viewer.py` (ใหม่) — อ่านด้วย pandas เท่านั้น ไม่เขียนไฟล์ แสดง 9 คอลัมน์, ค้นหาทุกคอลัมน์, คลิกหัวคอลัมน์เพื่อเรียง, โหลดใหม่อัตโนมัติเมื่อ mtime/ขนาดไฟล์เปลี่ยน, แถบเตือนเมื่อ `excel_save_failed`; ลากเลือกช่องแล้ว Ctrl+C คัดลอกเป็นข้อความแยกด้วย tab (ค่าเต็ม ไม่ตัด, รองรับ keycode ของ layout ไทย)
+  - ปุ่ม `View` ใน top frame (คอลัมน์ 10) แสดงเฉพาะตอน Accel mode ทำงาน; หน้าต่างไม่ใช้ grab/topmost
+  - **เทสต์**: `tests/test_accel_viewer.py` (กรอง/เรียง/คัดลอก/ตัดข้อความ) + smoke บน GUI จริง: คลิกหัวคอลัมน์เรียง, ลากเลือก+Ctrl+C ได้ค่าตรงช่วง, ไฟล์เปลี่ยนแล้วโหลดใหม่, แถบเตือนขึ้น
+- [X] **[Accel Excel: สำรอง .bak + ตรวจไฟล์หลังบันทึก + กู้คืนไฟล์เสีย]**:
+  - **แก้** (`functions/accel_mode.py`): `_commit_with_backup` — ก่อนแทนที่ copy ไฟล์เดิมเป็น `<ชื่อ>.xlsx.bak`; หลังเขียนถ้า `is_valid_xlsx` ไม่ผ่านจะคืนค่าจาก .bak และถือว่าบันทึกล้มเหลว; `restore_accel_backup_if_corrupt` ตอนโหลดไฟล์ (กรณีโปรแกรมปิดกลางการ copy จะกู้คืนตอนบันทึกรอบถัดไปหรือเปิดไฟล์ครั้งถัดไป); fallback `copyfile` สำหรับ LibreOffice ยังคงเดิม และไม่สร้าง `.bak` ให้ไฟล์ temp ภายใน
+  - **แจ้งเตือน**: callback `on_save_failed` (ตั้งจากหน้าหลัก `_on_accel_save_failed`) แสดง messagebox ครั้งเดียวต่อการล้มเหลวหนึ่งช่วง ผ่าน `root.after`; ข้อมูลค้างจะถูกบันทึกในรอบที่สำเร็จถัดไป
+  - **เทสต์**: `tests/test_accel_backup_restore.py` (11 เคส); `test_accel_save_atomic` และ test accel อื่นผ่านทั้งหมด (รวม 60 เคส)
+  - **ข้อจำกัด**: ถ้าโปรแกรมถูกปิดกลางการ copy ไฟล์อาจค้างครึ่งเดียว ยังไม่ได้ทดสอบกับ LibreOffice/Excel ที่เปิดไฟล์จริงในรอบนี้ (ทดสอบด้วยไฟล์จำลองเท่านั้น)
+
+### [ver5.x.x] - 2026-11-23 (CP viewer responsiveness, non-modal, Thai-layout shortcuts)
+
+- [X] **[CP Pattern Viewer: การค้นหาไม่ค้างแล้ว — row cache]**:
+  - **สาเหตุ**: ทุกครั้งที่ผลค้นหาเปลี่ยน `populate()` destroy แล้วสร้าง CTk widget ของทุกแถวใหม่ (CTkFrame + CTkLabel หลายตัวต่อแถว) บน main thread — วัดได้ GUI ค้าง ~0.9 วินาทีต่อการพิมพ์ 1 ตัว และ ~1.1 วินาทีตอนล้างช่องค้นหา (CP Data 123 SKU)
+  - **แก้** (`functions/cp_pattern_viewer.py`):
+    - เพิ่ม `_CachedRows`: สร้างแถวครั้งเดียว (lazy ตอนแสดงครั้งแรก) แล้วค้นหาด้วย `pack` / `pack_forget` เท่านั้น; `sig` (ค่าของข้อมูลต้นทาง + path) เปลี่ยนเมื่อไรจึงสร้างใหม่ทั้งหมด
+    - หน้า SKU list / price list: แถวและเส้นคั่นเป็น `tk.Frame` / `tk.Label` ธรรมดา (`_tk_cell`, `_paint_tk`) แทน CTk; สีแถวคงที่ตามตำแหน่งในลิสต์เต็ม และ `configure` เฉพาะตอนสีเปลี่ยน
+    - หน้า pattern detail: การ์ด (มีช่องแก้ไข) cache ด้วย — แก้ค่าที่ยังไม่บันทึกแล้วค้นหาไม่หาย; เลข "No. n" อัปเดตตามลำดับที่แสดงผ่าน `on_shown` และปุ่มลบใช้เลขล่าสุด
+  - **ผลวัด** (UI จริง, CP Data 123 SKU): พิมพ์ตัวแรก 0.88s → ~0.14s; พิมพ์ตัวต่อไป ~0.9s → ~0.01s; ล้างช่องค้นหา 1.15s → ~0.34s (ที่เหลือคือ Tk วาด 123 แถวพร้อมกันครั้งเดียว — ยังไม่ทำ virtualization)
+  - **เทสต์**: `test_cp_pattern_viewer_sort_search` + `test_cp_pattern_complete` 30/30 OK; smoke บน GUI: price list ค้นไม่พบ → `แสดง 0/1` และล้างกลับได้; detail: แก้ค่าในการ์ดแล้วค้นหา/ล้าง ค่ายังอยู่, ข้อความ "ไม่พบแถวที่ค้นหา" ขึ้นถูกต้อง
+- [X] **[CP Pattern Viewer: หน้าต่างไม่บล็อกหน้าหลัก]**:
+  - **สาเหตุ**: CP Patterns (SKU list / price list / pattern detail) ตั้ง `grab_set()` และ `-topmost` ทำให้หน้าต่างหลักคลิกไม่ได้จนกว่าจะปิด
+  - **แก้**: เอา `grab_set()` (ทั้ง 3 constructor และใน `_focus_existing_view`) และ `-topmost` ออก — เป็นหน้าต่างปกติ ทดสอบ: เปิดค้างไว้แล้ว paste ในช่องออเดอร์หน้าหลักได้; `root.grab_current()` = None
+  - **หมายเหตุ**: หน้าต่าง "Data Source" ตอนเปิดแอปยัง modal (`grab_set`) ตามเดิม ไม่เกี่ยวกับ CP viewer
+- [X] **[Shortcut Ctrl+X/C/V/A ใช้ได้กับแป้นภาษาไทย และทุกหน้าต่าง]** (`autopage_MKII_ver5.x.x.py`):
+  - **สาเหตุ**: `_onKeyRelease` (จับ shortcut ตาม keycode แล้วส่ง `<<Paste>>` ฯลฯ เมื่อ keysym ไม่ใช่ตัวอังกฤษ) ผูกไว้กับ `root` เท่านั้น และอยู่ใน `if __name__ == "__main__"` — `CTkToplevel` (CP Patterns, popup ต่างๆ) ไม่ได้รับ event เพราะ bindtags ไม่มี `.` ของ root
+  - **ตรวจแล้ว**: รหัส VK ของแป้นไทยตรงกับอังกฤษ (`VkKeyScanExW`: C=0x43, V=0x56, X=0x58, A=0x41) จึงไม่ใช่ปัญหาที่ keycode
+  - **แก้**: ย้าย `_onKeyRelease` เป็นระดับ module, ผูกด้วย `self.root.bind_all("<Key>", _onKeyRelease, add="+")` ใน `_setup_smart_scroll`; ลบ binding ซ้ำที่ root และ `UserAccount.subwindow` (กัน paste ซ้ำสองครั้ง)
+  - **ทดสอบ**: CP window keysym อังกฤษ/ไทย paste ได้ครั้งเดียว; หน้าหลักเช่นกัน
+- [X] **[เครื่องมือทดสอบ GUI — `.claude/skills/run-autopage-mkii/`]** (ไม่กระทบตัวแอป): `driver.py` รันแอปจริงใน process เดียว + control socket (`serve` / `send`), รองรับ attach browser 8989 ที่ login แล้ว (`--chrome-port 8989`), แยก keyring service (`AutoSamaticMKII-driver`), auto-answer messagebox (default No), watchdog dump stack, คำสั่ง `exec` สำหรับ script หลายบรรทัด
+
+- **ผลเทสต์ทั้งชุด**: 263 ผ่าน / 9 ไม่ผ่าน — 6 เทสต์ (final_page_validator, order_leak_guard, seller_voucher_pricing) และ 3 เทสต์ (test_baseurlfinder) ไม่ผ่านเหมือนก่อนการแก้ครั้งนี้ (ตรวจ 6 เทียบกับ backup ก่อนแก้ shortcut แล้ว)
+- **ยังเหลือ**: ล้างช่องค้นหา ~0.34s (วาดหลายร้อยแถว) — ถ้า CP Data โตมากอาจต้อง virtualization; ยังไม่ได้ทดสอบ CP Data ขนาดใหญ่ และการเรียงหลายการ์ดในหน้า pattern detail บน GUI จริง
+
 ### [ver5.x.x] - 2026-11-20 (debounce)
+
 - [X] **[CP Pattern Viewer: debounce ช่องค้นหา]**: `_make_search_bar` debounce ~150ms (`after`/`after_cancel`) + bind `<<Paste>>`/`<<Cut>>`/`<Return>` (Enter = flush); `_cancel_pending_debounce()` ที่ต้น `populate()` ทั้ง 3 หน้ากัน render ซ้ำ; tests 21/21 OK, py_compile OK
 
 ### [ver5.x.x] - 2026-11-20

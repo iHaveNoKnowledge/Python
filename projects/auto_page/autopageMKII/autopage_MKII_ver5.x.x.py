@@ -17,7 +17,6 @@ from tkinter import filedialog, font, messagebox
 from typing import Any, Dict, Optional, Union
 
 import customtkinter as ctk
-import httpcore
 import pandas as pd
 import pdfplumber
 import pytz
@@ -32,6 +31,7 @@ from functions.accel_mode import AccelMode
 from functions.auto_add_product import AutoAddProduct
 from functions.BaseUrlFinder.BaseUrlFinder import BaseUrlFinder
 from functions.browser_manager import BrowserManager
+from functions.accel_viewer import open_accel_viewer_window
 from functions.cp_pattern_viewer import open_cp_pattern_window
 from functions.marketplace_scraper import MarketplaceScraper
 from functions.pos.customer_test_handler import CustomerModalTestHandler
@@ -43,7 +43,14 @@ from functions.tracking_manager import TrackingManager
 from functions.utils.crypto import AccountManager
 from functions.utils.helpers import resource_path
 from functions.utils.report_manager import TestReportManager
-from googletrans import Translator
+from functions.name_translator import translate_name
+from functions.customer_name import (build_customer_name, skip_translation_for, is_hq_customer_match,
+                                     expected_branch_code, plan_customer_record_fix,
+                                     customer_code_from_label)
+from functions.lazada_data import (normalize_postcode, is_blank_search_value,
+                                   is_complete_tax_address, remember_tax_info,
+                                   TAX_INFO_SOURCE_VAT, TAX_INFO_SOURCE_EXCEL)
+from functions.address_resolver import resolve_address_parts
 from loguru import logger
 from openpyxl import load_workbook
 try:
@@ -321,12 +328,29 @@ directory_of_file = os.path.dirname(file_path)
 print("file located:", directory_of_file)
 load_dotenv()
 
-# * ปรับ https ให้ตัว translate
-setattr(httpcore, 'SyncHTTPTransport', 'AsyncHTTPProxy')
-
 # * splash screen
 if getattr(sys, 'frozen', False):
     import pyi_splash
+
+
+# ตัวจัดการ Ctrl+X/C/V/A แบบอิง keycode (ตำแหน่งปุ่มจริง)
+# เพื่อให้ใช้ได้ทุกภาษาคีย์บอร์ด และทุกหน้าต่าง (ผูกผ่าน bind_all ใน MyApp)
+# * เทคนิคคือ เช็คว่า ascii คือไร แล้วดูด้วยว่า นอกจากรับแบบ ascii แล้วรับแบบ keysym(ตัวอักษรจริง)ว่าตรงกับ ascii ไหม ถ้าไม่ตรงแปลว่าคนละภาษาแน่นอน เพราะ มันจะได้ ??
+# / มีไว้รองรับภาษาอื่นๆ ที่ไม่ใช่ภาษาอังกฤษโดยเฉพาะ เช่น ภาษาไทย
+def _onKeyRelease(event):
+    # print("press :", event.keysym)
+    ctrl = (event.state & 0x4) != 0
+    if event.keycode == 88 and ctrl and event.keysym.lower() != "x":
+        event.widget.event_generate("<<Cut>>")
+
+    if event.keycode == 86 and ctrl and event.keysym.lower() != "v":
+        event.widget.event_generate("<<Paste>>")
+
+    if event.keycode == 67 and ctrl and event.keysym.lower() != "c":
+        event.widget.event_generate("<<Copy>>")
+
+    if event.keycode == 65 and ctrl and event.keysym.lower() != "a":
+        event.widget.event_generate("<<SelectAll>>")
 
 
 class MyApp:
@@ -385,6 +409,7 @@ class MyApp:
 
         # * Initialize AccelMode instance
         self.accel_mode = AccelMode(self)
+        self.accel_mode.on_save_failed = self._on_accel_save_failed
         if hasattr(self, '_saved_accel_dir') and self._saved_accel_dir:
             try:
                 self.accel_mode.accel_file_dir = self._saved_accel_dir
@@ -987,6 +1012,8 @@ class MyApp:
         """
         # Bind mouse wheel event to root window
         self.root.bind_all("<MouseWheel>", self._on_mousewheel)
+        # ผูก key shortcut ทุกหน้าต่าง (รวม CTkToplevel) ด้วย add="+" เพื่อไม่ทับ binding เดิม
+        self.root.bind_all("<Key>", _onKeyRelease, add="+")
 
     def _on_mousewheel(self, event):
         """
@@ -1130,14 +1157,15 @@ class MyApp:
             self.accl_dir_label.grid(row=0, column=1, padx=5)
             self.accl_dir_namedisplay_on_btn.grid(row=0, column=2, padx=5)
             self.open_accel_file_btn.grid(row=0, column=3, padx=5)
-            self.add_trans_to_accel_file_btn.grid(row=0, column=4, padx=5)
+            self.accel_view_btn.grid(row=0, column=4, padx=5)
+            self.add_trans_to_accel_file_btn.grid(row=0, column=5, padx=5)
 
             # Grid accel mode buttons on entry_frame
-            self.accl_start_btn.grid(row=0, column=5, padx=5)
-            self.accel_skip_btn.grid(row=0, column=6, padx=5)
-            self.accel_del_btn.grid(row=0, column=7, padx=5)
-            self.accel_stop_all_btn.grid(row=0, column=8, padx=5)
-            self.display_acc_btn.grid(row=0, column=9, padx=5)
+            self.accl_start_btn.grid(row=0, column=6, padx=5)
+            self.accel_skip_btn.grid(row=0, column=7, padx=5)
+            self.accel_del_btn.grid(row=0, column=8, padx=5)
+            self.accel_stop_all_btn.grid(row=0, column=9, padx=5)
+            self.display_acc_btn.grid(row=0, column=10, padx=5)
 
         # * ถ้า Accel mode ไม่ทำงาน
         else:
@@ -1146,6 +1174,7 @@ class MyApp:
             self.accl_dir_namedisplay_on_btn.grid_remove()
             self.open_accel_file_btn.grid_remove()
             self.add_trans_to_accel_file_btn.grid_remove()
+            self.accel_view_btn.grid_remove()
 
             # Remove accel mode buttons from entry_frame
             self.accl_start_btn.grid_remove()
@@ -1284,6 +1313,16 @@ class MyApp:
             height=25
         )
 
+        self.accel_view_btn = CTkButton(
+            self.entry_frame,
+            text="View",
+            command=lambda: open_accel_viewer_window(self),
+            fg_color="#2b5b84",
+            hover_color="#1e3f5c",
+            width=50,
+            height=25
+        )
+
         # * >> Buttons
         self.start_image = Image.open(arrow_icon)
         self.start_photo = ImageTk.PhotoImage(
@@ -1371,6 +1410,8 @@ class MyApp:
             ),
             fg_color="#969696",
             text_color="#000",
+            width=50,
+            height=25,
         )
 
         # * > Log in button component
@@ -1829,7 +1870,7 @@ class MyApp:
         self.cus_tax_name_lazada.set("")
 
     def open_edit_address_popup(self):
-        popup = CTkToplevel(self)
+        popup = CTkToplevel(self.root)
         popup.title("แก้ไขข้อมูลลูกค้า / ที่อยู่")
         popup.geometry("520x430")
         popup.attributes('-topmost', True)
@@ -2008,6 +2049,14 @@ class MyApp:
 
     def open_cp_pattern_viewer(self):
         open_cp_pattern_window(self)
+
+    def _on_accel_save_failed(self, path):
+        # เรียกจาก worker thread ผ่าน callback -> ส่งต่อไปเธรด UI ก่อนแสดงป๊อปอัป
+        self.root.after(0, lambda: messagebox.showwarning(
+            "Accel Excel",
+            "บันทึกไฟล์ Accel ไม่ได้ เพราะไฟล์อาจถูกเปิดอยู่ใน Excel\n"
+            "กรุณาปิดไฟล์ Accel ใน Excel ข้อมูลที่ค้างจะถูกบันทึกในรอบบันทึกที่สำเร็จถัดไปโดยอัตโนมัติ\n\n"
+            f"{os.path.basename(path)}"))
 
     def select_cp_excel(self):
         self.cp_table_location = filedialog.askopenfilename(
@@ -2246,6 +2295,10 @@ class MyApp:
 
     def group_by_order(self, file_input, dtype):
         df = pd.read_excel(file_input, dtype=dtype)
+        # * รหัสไปรษณีย์ใช้ billingPostCode (จำนวนเต็มครบทุกแถว) แทน billingAddr5
+        # * ที่เป็น float และมีค่าว่าง ทำให้ได้ '10330.0' เมื่อแปลงเป็นข้อความ
+        if 'billingPostCode' in df.columns:
+            df['billingAddr5'] = df['billingPostCode'].map(normalize_postcode)
         #! สำคัญมาก ถ้าอยากให้ nan หาย เอา dfมาใช้ method fillna('', inplace=True) "//การใช้ Inplace ทำให้แก้ ที่ df โดยตรงโดยไม่ต้องเก็บค่าใหม่
         # df.fillna('', inplace=True)
 
@@ -2435,9 +2488,14 @@ class MyApp:
 
     @staticmethod
     def _split_lazada_address(row):
-        """แยก address โดย U+00B7 (·) และลบชื่อบริษัท/สาขาออก"""
+        """แยก address โดย U+00B7 (·) และลบชื่อบริษัท/สาขาออก
+
+        ไม่มี · = Lazada ไม่ได้ส่งตำบลแยกช่องมาให้ ปล่อยช่องตำบลว่าง (NaN) ไว้
+        ของเดิมยัดที่อยู่เต็มลงช่องตำบล ทำให้ GUI ต่อที่อยู่ซ้ำสองรอบ
+        และทำให้เส้นทางเติมตำบล/อำเภอ/จังหวัดใน order_search ไม่ทำงาน
+        """
         addr = str(row['รายละเอียดที่อยู่'])
-        extracted_sub_district = row['billingAddr']
+        extracted_sub_district = float('nan')
 
         if '\u00B7' in addr:
             parts = addr.split('\u00B7')
@@ -2560,6 +2618,93 @@ class MyApp:
                 print(f"Google search error: {e}")
 
         return row[subdistrict_key]
+
+    def _ensure_address_df(self):
+        """โหลดตารางตำบล (Addresscleaner_TambonData) แบบ lazy ครั้งเดียว อ่านอย่างเดียว"""
+        if getattr(self, 'address_df', None) is None:
+            try:
+                address_data_path = resource_path(
+                    'assets/tables/Addresscleaner_TambonData.xlsx')
+                self.address_df = pd.read_excel(address_data_path, dtype=str)
+                print("Lazy-loaded TambonData successfully.")
+            except Exception as e:
+                print(f"Error loading TambonData: {e}")
+                self.address_df = pd.DataFrame()
+        return self.address_df
+
+    def _save_lazada_dataframe(self, reason=''):
+        """เขียน data_frame กลับไฟล์ผลลัพธ์ของ Lazada เพื่อใช้เป็น cache รอบถัดไป
+
+        เขียนเฉพาะไฟล์ผลลัพธ์ที่ตัวแปลงสร้างไว้ (lazada_output_path) ไม่แตะตารางข้อมูลจริง
+        """
+        try:
+            excel_file_path = getattr(
+                self, 'lazada_output_path', '') or "output_test.xlsx"
+            self.data_frame.to_excel(
+                excel_file_path, index=False, na_rep="", engine="openpyxl")
+            print(f"Saved updated dataframe {reason}to {excel_file_path}")
+        except Exception as write_err:
+            print(
+                f"Warning: Could not save updated dataframe to excel: {write_err}")
+
+    def _resolve_lazada_address_parts(self):
+        """เติม ตำบล/อำเภอ/จังหวัด ให้ออเดอร์ Lazada ที่ไม่ได้ส่งอำเภอหรือจังหวัดมาให้
+
+        ทำงานเฉพาะเมื่อ 'เขต/อำเภอ.1' หรือ 'จังหวัด.1' ว่าง ออเดอร์ที่ Lazada ส่งมาครบ
+        จะไม่ถูกแตะ (เส้นทางเดิมที่ใช้ได้อยู่แล้ว)
+
+        เมื่อหาได้ จะเขียนชื่อไทยทั้งสามระดับลง nondistortedData และ data_frame พร้อมกัน
+        และแทน 'รายละเอียดที่อยู่' ด้วย street เพื่อให้ GUI ไม่ต่อที่อยู่ซ้ำ
+
+        คืน True เมื่อเติมค่าให้แล้ว
+        """
+        def clean(value):
+            text = str(value or '').strip()
+            return '' if text.lower() == 'nan' else text
+
+        district = clean(self.nondistortedData.get('เขต/อำเภอ.1', ''))
+        province = clean(self.nondistortedData.get('จังหวัด.1', ''))
+        if district and province:
+            return False
+
+        full_address = clean(self.nondistortedData.get(
+            'ที่อยู่สำหรับออกใบกำกับภาษีแบบเต็มรูป', ''))
+        if not full_address:
+            return False
+
+        postcode = normalize_postcode(
+            self.nondistortedData.get('รหัสไปรษณีย์.1', ''))
+        resolved = resolve_address_parts(
+            full_address, postcode, self._ensure_address_df(),
+            district_hint=district, province_hint=province)
+        if not resolved:
+            print(f"แยกตำบล/อำเภอ/จังหวัดจากที่อยู่ไม่ได้ (order {self.order}): {full_address}")
+            return False
+
+        print(f"แยกที่อยู่ออเดอร์ {self.order} ได้: ต.{resolved['tambon_th']} "
+              f"อ.{resolved['district_th']} จ.{resolved['province_th']} {resolved['postcode']}")
+
+        filled = {
+            'แขวง/ตำบล': resolved['tambon_th'],
+            'เขต/อำเภอ.1': resolved['district_th'],
+            'จังหวัด.1': resolved['province_th'],
+            'รายละเอียดที่อยู่': resolved['street'] or full_address,
+        }
+        if not postcode and resolved['postcode']:
+            filled['รหัสไปรษณีย์.1'] = resolved['postcode']
+
+        for column, value in filled.items():
+            self.nondistortedData[column] = value
+            try:
+                self.data_frame.loc[self.target_row, column] = value
+            except Exception as frame_err:
+                print(f"Warning: Could not update {column} in dataframe: {frame_err}")
+
+        # * ที่อยู่ที่ GUI ใช้แสดง ต้องเป็น street ไม่ใช่ก้อนเดิมที่มีตำบล/อำเภอ/จังหวัดอยู่ด้วย
+        self.address = filled['รายละเอียดที่อยู่']
+        self.subdistrict_cache[str(self.order).strip()] = resolved['tambon_th']
+        self._save_lazada_dataframe('with resolved address parts ')
+        return True
 
     @staticmethod
     def _remove_redundant_keywords(row):
@@ -2885,25 +3030,8 @@ class MyApp:
         #! pattern = re.compile(r'^[a-zA-Z0-9ก-๙\s\W\_]+$')
         #! pattern = re.compile(r'^[a-zA-Z0-9ก-๙\s\W_!@#$%^&*()\-_=+/[\]{}|;:\'",<.>/?]+$') ต่างกันตรงที่มี "     กับไม่มี " ตอน testใน regex101 มันใส่ " แล้ววมันไม่ทำงาน ซึ่งพอลบออกมาก็ใช้งานได้ปกติ
 
-        # * สำหรับแก้ปัญหาข้อที่ 38 // pattern ใหม่
-        pattern = re.compile(
-            r'^[a-zA-Z0-9ก-๙\s\W_!@#$%^&*()\-_=+/[\]{}|;:\',<.>/?]+$')
-        is_usable = bool(re.match(pattern, text))
-        if is_usable:
-            return text
-        else:
-
-            try:
-                translator = Translator()
-                lang_src = translator.detect(text).lang
-                print("Whare are you from: ", lang_src)
-                translation = translator.translate(
-                    text, src=lang_src, dest='en')
-                print("Translated name", translation.text)
-                return translation.text
-            except:
-                print("google ก็แปลให้ไม่ได้เอาชื่อ", text, "ไปแทนนะ")
-                return text
+        # แปลผ่าน functions/name_translator.py (backend alibaba) คืนชื่อเดิมเมื่อแปลไม่ได้
+        return translate_name(text)
 
     def cus_tel_fixer(self, tel):
         if len(tel) == 10:
@@ -3004,8 +3132,11 @@ class MyApp:
 
     def cus_name_simplifyer(self, name):
         if name:
-            self.cus_name.set(self.translator(
-                re.sub(r'\s{2,}', " ", name.strip().replace('\u200b', ''))))
+            normalized = re.sub(r'\s{2,}', " ", name.strip().replace('\u200b', ''))
+            # LAZADA ไม่แปลภาษา (ดู functions/customer_name.py)
+            if not skip_translation_for(self.marketplace_target.get()):
+                normalized = self.translator(normalized)
+            self.cus_name.set(normalized)
 
             # *  ตัดพวก non-ASCII values (คงอักขระ ASCII ทั้งหมดรวม \x26 '&' ไว้)
             self.cus_name.set(
@@ -3228,18 +3359,10 @@ class MyApp:
                 self.root.after(0, lambda items=self.items: self.order_display_manager.create_data_rows(items))
 
                 # * ชื่อที่ต้องออกใบกำกับ
-                try:
-                    # * ต้องใช้ translator เพราะ ในระบบ รับได้แค่ ภาษา "ไทย" กับ "อังกฤษเท่านั้น" ใช่แล้วฉันเคยเจอ เกาหลี ญี่ปุ่น แม้แต่ อิโมจิก็เคยเจอมาแล้ว พวกนี้ web ที่รับ input รับภาษาเหล่านี้ไม่ได้เลย
-                    self.cus_name.set(self.translator(
-                        re.sub(
-                            r'\s{2,}', " ", self.nondistortedData['ชื่อ'].strip().replace(
-                                '\u200b', ''))))
-                except:
-                    # * ถ้าชื่อมันว่างมันจะ strip()
-                    self.cus_name.set(
-                        re.sub(
-                            r"[\(\)]", "", self.nondistortedData['ชื่อผู้ใช้ (ผู้ซื้อ)'] + " " + self.cus_masked_name +
-                            " " + self.cus_masked_tel))
+                # * สูตรชื่อลูกค้าแยกตาม marketplace อยู่ใน functions/customer_name.py
+                self.cus_name.set(build_customer_name(
+                    self.marketplace_target.get(), self.nondistortedData,
+                    self.cus_masked_name, self.cus_masked_tel, self.translator))
 
                 self.cus_name_simplifyer(self.cus_name.get())
 
@@ -3372,6 +3495,9 @@ class MyApp:
 
                 # ? แบบที่2 ไม่แบ่ง Channel
                 if self.marketplace_target.get() == 'LAZADA':
+                    # * ออเดอร์ที่ Lazada ไม่ได้ส่งอำเภอ/จังหวัดมาให้ ต้องแยกจากที่อยู่ก้อนเดียวก่อน
+                    self._resolve_lazada_address_parts()
+
                     # ตรวจสอบและเติมตำบลเฉพาะออเดอร์ที่ยังไม่มี (Lazy & On-Demand)
                     current_subdist = str(
                         self.nondistortedData.get('แขวง/ตำบล', '')).strip()
@@ -3388,19 +3514,8 @@ class MyApp:
                         else:
                             print(
                                 f"Subdistrict for order {self.order} is missing. Filling...")
-                            if not hasattr(self, 'address_df') or self.address_df is None:
-                                try:
-                                    address_data_path = resource_path(
-                                        'assets/tables/Addresscleaner_TambonData.xlsx')
-                                    self.address_df = pd.read_excel(
-                                        address_data_path, dtype=str)
-                                    print("Lazy-loaded TambonData successfully.")
-                                except Exception as e:
-                                    print(f"Error loading TambonData: {e}")
-                                    self.address_df = pd.DataFrame()
-
                             filled_subdist = self._fill_missing_subdistrict(
-                                self.nondistortedData, self.address_df)
+                                self.nondistortedData, self._ensure_address_df())
                             if filled_subdist:
                                 print(
                                     f"Computed subdistrict for order {self.order}: {filled_subdist}")
@@ -3409,15 +3524,8 @@ class MyApp:
                                                     'แขวง/ตำบล'] = filled_subdist
                                 self.subdistrict_cache[order_num_str] = filled_subdist
                                 # บันทึกความเปลี่ยนแปลงลงในไฟล์ cache
-                                try:
-                                    excel_file_path = getattr(self, 'lazada_output_path', '') or "output_test.xlsx"
-                                    self.data_frame.to_excel(
-                                        excel_file_path, index=False, na_rep="", engine="openpyxl")
-                                    print(
-                                        f"Saved updated dataframe with filled subdistrict to {excel_file_path}")
-                                except Exception as write_err:
-                                    print(
-                                        f"Warning: Could not save updated dataframe to excel: {write_err}")
+                                self._save_lazada_dataframe(
+                                    'with filled subdistrict ')
 
                     self.cleaned_address = f"""{self.get_pure_address(self.clean_address(self.address))} {self.nondistortedData['แขวง/ตำบล']} {
                         self.nondistortedData['เขต/อำเภอ.1']} {self.nondistortedData['จังหวัด.1']} {self.nondistortedData['รหัสไปรษณีย์.1']}"""
@@ -3566,7 +3674,10 @@ class MyApp:
                 print('สินค้ารวมค่าส่ง: ', self.f(self.nondistortedData['จำนวนเงินทั้งหมด'] + float(self.cus_ship_cost.get())))
                 self.update_log(f"เวลาที่สั่ง: {self.cus_purchase_time.get()}")
                 self.update_log(f"ค่าขนส่ง: {self.f(self.cus_ship_cost.get())}")
-                self.update_log(f"ราคาที่ต้องยิงทั้งหมด+ค่าส่ง-sellervoucher: {self.f(self.financials.total_cart_price)}")
+                self.update_log(f"ราคาที่ต้องยิงทั้งหมด+ค่าส่ง ก่อนหัก seller voucher: {self.f(self.financials.sum_price + self.financials.shipping_cost)}")
+                self.update_log(f"seller voucher (ระดับออเดอร์): {self.f(self.financials.seller_voucher)}")
+                for _sku, _exp in self.financials.item_expected_prices.items():
+                    self.update_log(f"expected SKU {_sku}: {self.f(_exp)}")
 
                 self.update_log(f" ")
                 self.update_log(f"-↓↓↓↓↓↓-หน้าสุดท้าย-↓↓↓↓↓↓-")
@@ -4026,7 +4137,7 @@ class MyApp:
     def _build_sku_fix_popup(self, order: str, bad_sku: str, reason: str) -> dict:
         result = {"fix": False, "new_value": "", "scope": "order"}
 
-        popup = CTkToplevel(self)
+        popup = CTkToplevel(self.root)
         popup.title("SKU ไม่ถูกต้อง")
         popup.geometry("480x320")
         popup.attributes('-topmost', True)
@@ -4338,7 +4449,6 @@ class UserAccount:
         # * Event Enter
         self.subwindow.bind(
             "<Return>", lambda event=None: self.submit_btn.invoke())
-        self.subwindow.bind("<Key>", _onKeyRelease)
 
         # * สร้างเฟรม
         self.subwin_frame = CTkFrame(self.subwindow)
@@ -4600,7 +4710,7 @@ class Bot_POS:
         self.origin = "http://115.31.167.28:8080"
         # * ใส่ logger ไปด้วยเพราะมันมี setting
         self.marketplace_scraper = MarketplaceScraper(self)
-        self.payment_handler = POSPaymentHandler(self)
+        self.payment_handler = POSPaymentHandler(self, strict_green_button=True)
         self.pricing_reconciler = POSPricingReconciler(self)
         self.smco_handler = SMCOFormHandler(self, logger)
         self.customer_test_handler = CustomerModalTestHandler(self)
@@ -5323,6 +5433,7 @@ class Bot_POS:
 
     def add_new_customer(self, cb=None):
         self.current_checkpoint = "สร้างลูกค้าใหม่ (add_new_customer)"
+        self._dup_cus_code = None
         # * ขอใบกำกับป่าว
         if self.app.is_tax_required.get():
             print("Tax_needed")
@@ -5347,6 +5458,12 @@ class Bot_POS:
                 if self.app.is_tax_required.get():
                     self.current_checkpoint = "ปรับแต่งข้อมูลลูกค้า (ชื่อซ้ำ/เปลี่ยนเป็นขอใบกำกับภาษีเต็มรูปแบบ)"
                     self.duplicated_cus_name_resolver(cus_code_element)
+                    # * ใบกำกับบริษัทเท่านั้น: เช็คหน้าลูกค้าครั้งเดียวหลังชื่อซ้ำ (ใบกำกับบุคคลไม่เข้าหน้านี้)
+                    shopee_code = self.app.data_frame[self.app.target_row]['รหัสประจำสาขา'].iloc[0]
+                    is_personal = expected_branch_code(
+                        str(self.app.branch_type), self.app.tax_branch_num.get(), shopee_code) == ''
+                    if self._dup_cus_code and not is_personal:
+                        self.sync_customer_record_after_duplicate(self._dup_cus_code)
             else:
                 raise ValueError("Popup not found after adding customer.")
 
@@ -5507,6 +5624,7 @@ class Bot_POS:
 
         current_cus_name: str = self.cus_name_span_elmt.text if self.cus_name_span_elmt else ""
 
+        desire_raw = cus_desire_name  # ชื่อดิบก่อนตัดคำ ใช้เทียบ HQ
         cus_desire_name = cus_desire_name.strip()
         cus_desire_name = re.sub(pattern_prefix, '', cus_desire_name)
         cus_desire_name = re.sub(pattern_branch, '', cus_desire_name).strip()
@@ -5571,7 +5689,7 @@ class Bot_POS:
                                       cus_name_list[i])
                                 # * ต้อง +1 เพราะว่า xpath รับค่าเป็นจำนวนเต็ม+ ไม่ใช่ index
                                 self.driver.find_element(
-                                    By.XPATH, f"/html/body/span/span/span[2]/ul/li[{i+1}]").click()
+                                    By.XPATH, f"//ul[@id='select2-memberSearch-results']/li[{i+1}]").click()
                                 return
 
                             except:
@@ -5579,20 +5697,30 @@ class Bot_POS:
                                 time.sleep(0.5)
                     # * personal (เพราะ column "ประเภทสาขา" ใน df มันจะ เป็น ประเภท "สาขาย่อย" แต่ไม่มีเลข)
                     else:
+                        # * ใบกำกับบุคคล: ป้ายใน li ต้องไม่มีวงเล็บเลย
+                        # * (ไม่มี '(สาขา...' และไม่มี '(สำนักงานใหญ่)')
+                        # * ใช้กฎเดียวกับ selected_label_is_ok ตอน expected == ''
+                        # * เพื่อให้ "ตัวที่เลือก" กับ "ตัวที่ตรวจหลังเลือก" ใช้เกณฑ์เดียวกัน
+                        # * names_no_code[i] คือป้ายที่ตัดรหัสลูกค้าออกแล้วแต่ยังมีวงเล็บอยู่
+                        if '(' in names_no_code[i]:
+                            print("เจอชื่อ แต่ป้ายมีวงเล็บสาขา/สนญ. ไม่ใช่ใบกำกับบุคคล ข้าม",
+                                  cus_name_list[i])
+                            continue
                         while not self.operation_thread.is_set():
                             try:
                                 print("เลือกชื่อลูกค้าใบกำกับแบบบุคคล",
                                       cus_name_list[i])
                                 # * ต้อง +1 เพราะว่า xpath รับค่าเป็นจำนวนเต็ม+ ไม่ใช่ index
                                 self.driver.find_element(
-                                    By.XPATH, f"/html/body/span/span/span[2]/ul/li[{i+1}]").click()
+                                    By.XPATH, f"//ul[@id='select2-memberSearch-results']/li[{i+1}]").click()
                                 return
 
                             except:
                                 print("No customer found")
                                 time.sleep(0.5)
 
-                elif not re.search(r"สาขา.*?\d{5}", name):
+                # * HQ: ต้องชื่อหลักตรงเป๊ะ + เป็นสำนักงานใหญ่ (ข้ามโรงแรม/สาขาที่ชื่อคล้ายกัน เช่น "(โรงแรมเคปภูดู)")
+                elif is_hq_customer_match(cus_name_list[i], desire_raw):
                     print("ชื่อที่ไม่มีสาขา อยู่ใน li")
                     while not self.operation_thread.is_set():
                         try:
@@ -5603,7 +5731,7 @@ class Bot_POS:
                             )
                             # * ต้อง +1 เพราะว่า xpath รับค่าเป็นจำนวนเต็ม+ ไม่ใช่ index
                             self.driver.find_element(
-                                By.XPATH, f"/html/body/span/span/span[2]/ul/li[{i+1}]").click()
+                                By.XPATH, f"//ul[@id='select2-memberSearch-results']/li[{i+1}]").click()
                             return
 
                         except:
@@ -6966,7 +7094,10 @@ class Bot_POS:
                 tax_info = self.tax_info[self.app.tax_num.get()]
             else:
                 tax_info = self.get_vatinfo_data(self.app.tax_num.get(), self.app.tax_branch_num.get())
-                self.tax_info[self.app.tax_num.get()] = tax_info
+                # * cache เฉพาะผลจาก vatinfo ที่มีจังหวัด/อำเภอ/ตำบลครบ
+                # * ผลที่ถอยไปใช้ที่อยู่จาก Excel เป็นของออเดอร์นี้เท่านั้น cache ไว้จะรั่วไปออเดอร์ถัดไป
+                if not remember_tax_info(self.tax_info, self.app.tax_num.get(), tax_info):
+                    print("tax_info มาจาก Excel fallback หรือจังหวัด/อำเภอ/ตำบลไม่ครบ ไม่ cache")
             name = tax_info['name']
             self.app.cus_tax_name_lazada.set(name)
 
@@ -7462,6 +7593,11 @@ class Bot_POS:
             AddressDropdownNoMatchError: เมื่อ API ตอบกลับมาแล้วแต่ไม่พบค่าที่ตรง
         """
 
+        # * ค่าที่จะเลือกว่าง: ไม่พิมพ์และไม่กด ENTER (เดิมจะเลือกรายการแรกโดยไม่เทียบคำ)
+        if is_blank_search_value(search_value):
+            raise AddressDropdownNoMatchError(
+                f"ค่าที่จะเลือกว่าง ({place_type}) จาก {source or 'dropdown'}")
+
         try:
             # * ตรวจสอบว่าเป็นภาษาอังกฤษหรือไม่
             if self.is_english(search_value):
@@ -7954,15 +8090,22 @@ class Bot_POS:
                 self.driver.find_element(By.XPATH, country_li_xpath).click()
 
                 # * Province
-                self.driver.find_element(
-                    By.XPATH, province_dropdown_xpath).click()
-                self.driver.find_element(
-                    By.XPATH, dropdown_input_xpath).clear()
-                self.driver.find_element(By.XPATH, dropdown_input_xpath).send_keys(
-                    self.app.cus_province.get().replace("จังหวัด", ""))
-                time.sleep(1.75)
-                self.driver.find_element(
-                    By.XPATH, dropdown_input_xpath).send_keys(Keys.ENTER)
+                province_value = self.app.cus_province.get().replace("จังหวัด", "")
+                if is_blank_search_value(province_value):
+                    # * ค่าว่าง: พิมพ์ว่างแล้วกด ENTER จะได้จังหวัดรายการแรกของ dropdown ข้ามไปเลย
+                    blank_province_msg = f"{self.cus_order}: แก้ไขที่อยู่ (revision): จังหวัดว่าง ข้ามการเลือก dropdown จังหวัด"
+                    print(blank_province_msg)
+                    logger.warning(blank_province_msg)
+                else:
+                    self.driver.find_element(
+                        By.XPATH, province_dropdown_xpath).click()
+                    self.driver.find_element(
+                        By.XPATH, dropdown_input_xpath).clear()
+                    self.driver.find_element(
+                        By.XPATH, dropdown_input_xpath).send_keys(province_value)
+                    time.sleep(1.75)
+                    self.driver.find_element(
+                        By.XPATH, dropdown_input_xpath).send_keys(Keys.ENTER)
 
                 # * District
                 self.driver.find_element(
@@ -8286,10 +8429,10 @@ class Bot_POS:
         print("close dup popup = ", self.dup_popup_content)
 
         # * เก็บรหัสเพื่อไปเสิชหาว่าdupที่ใคร
-        matched_obj = re.search(
-            r'^C.\d*', self.dup_popup_content, re.MULTILINE)
+        matched_obj = re.search(r'^[c,C].\d*', self.dup_popup_content, re.MULTILINE)
         print("matched_obj:", matched_obj)
         self.cus_code = matched_obj.group()
+        self._dup_cus_code = self.cus_code
         current_url = self.driver.current_url
         matched_str = re.search(r'\/[A-z].*', current_url).group()
         self.origin = current_url.replace(matched_str, '')
@@ -8317,7 +8460,7 @@ class Bot_POS:
         # * press the upper right conor save btn
         self.current_checkpoint = "ปรับแต่งข้อมูลลูกค้า (บันทึกข้อมูลลูกค้าที่แก้ไขแล้ว)"
         time.sleep(0.5)
-        save_btn_xpath = '/html/body/div[2]/div[2]/div/div[1]/div[2]/div[2]/a'
+        save_btn_xpath = "//div//a[@id='createButton' and @ng-click='save()']"
         save_btn = WebDriverWait(self.driver, 10).until(
             EC.presence_of_element_located((By.XPATH, save_btn_xpath))
         )
@@ -8342,6 +8485,96 @@ class Bot_POS:
             #     'body div.swal2-container div.swal2-modal.show-swal2.visible button.swal2-confirm.styled').click()
         except:
             pass
+
+    def sync_customer_record_after_duplicate(self, cus_code: str):
+        """เรียกเฉพาะหลัง add ลูกค้าแล้วเจอ popup ชื่อซ้ำ (ใบกำกับบริษัท) และเรียกครั้งเดียวต่อ order
+        ไม่ให้ error ทำ order ล้ม"""
+        try:
+            self.sync_selected_customer_record(cus_code)
+        except RefreshRequiredException:
+            raise
+        except Exception as err:
+            self._raise_if_connection_error(err, "sync_selected_customer_record")
+            logger.warning(f"Order {self.cus_order}: sync customer record failed: {err}")
+            self.app.report_manager.record_customer_result(
+                self.cus_order, "SYNC_FAILED", error=str(err))
+        finally:
+            try:
+                self.driver.switch_to.window(self.merged_dict['SMCO :: เปิดการขาย'])
+            except Exception:
+                pass
+
+    def sync_selected_customer_record(self, cus_code: str):
+        """ตรวจหน้าข้อมูลลูกค้าที่เลือกแล้วแก้ Name (TH/EN) และ branchCode ให้ตรงกับออเดอร์ (อัตโนมัติ)
+        - ชื่อ TH: ตัดช่องว่างทั้งหมดในวงเล็บสาขา
+        - ชื่อ EN: ต้องเท่ากับ TH เสมอ
+        - branchCode: สำนักงานใหญ่ = 00000, สาขาย่อย = รหัสจาก Shopee
+        ไม่มีค่าที่ต้องแก้ก็ไม่บันทึก
+        """
+        self.current_checkpoint = "ปรับแต่งข้อมูลลูกค้า (ซิงก์ชื่อ/branchCode หลังเลือกลูกค้า)"
+        branch_type = str(self.app.branch_type)
+        # * ใช้ค่าที่ออเดอร์ใช้จริง (อาจมาจากหมายเหตุลูกค้าที่กรอกล่าสุด) ไม่ใช้คอลัมน์ รหัสประจำสาขา ที่อาจค้างเก่า
+        effective_branch = self.app.tax_branch_num.get()
+        # * สาขาย่อยที่คอลัมน์รหัสประจำสาขาว่าง = ลูกค้าบุคคล ไม่ตรวจ branchCode
+        shopee_branch = self.app.data_frame[self.app.target_row]['รหัสประจำสาขา'].iloc[0]
+        expected = expected_branch_code(branch_type, effective_branch, shopee_branch)
+
+        self.get_tabs()
+        if 'SMCO :: ลูกค้า' not in self.merged_dict:
+            self.open_customer_edit_page()
+        self.direct_to_customer_info(cus_code)
+
+        # * เข้าโหมดแก้ไขด้วย locator เดียวกับ edit_cus_info
+        edit_btns = self.driver.find_elements(
+            By.CSS_SELECTOR, "div.btn-group.pull-right a.btn.btn-default")
+        if edit_btns and edit_btns[0].is_displayed():
+            edit_btns[0].click()
+
+        name_th_el = WebDriverWait(self.driver, 12).until(EC.element_to_be_clickable(
+            (By.CSS_SELECTOR, "input[ng-model='storeModel.nameTh']")))
+        name_en_el = self.driver.find_element(By.CSS_SELECTOR, "input[ng-model='storeModel.nameEn']")
+        branch_el = self.driver.find_element(By.CSS_SELECTOR, "input#branchCode")
+
+        changes = plan_customer_record_fix(
+            name_th_el.get_attribute("value"), name_en_el.get_attribute("value"),
+            branch_el.get_attribute("value"), expected)
+        print(f"Order: {self.cus_order}: sync {cus_code} changes={changes} expected_branch={expected!r}")
+        # * กด save เสมอ แม้ค่าไม่ต้องแก้ (ตามที่ผู้ใช้เลือก)
+        if 'name_th' in changes:
+            self.js_input_value(name_th_el, changes['name_th'])
+        if 'name_en' in changes:
+            self.js_input_value(name_en_el, changes['name_en'])
+        if 'branch_code' in changes:
+            self.js_input_value(branch_el, changes['branch_code'])
+        time.sleep(0.3)
+
+        save_btn = WebDriverWait(self.driver, 10).until(
+            EC.element_to_be_clickable((By.XPATH, "//div//a[@id='createButton' and @ng-click='save()']")))
+        self.driver.execute_script("arguments[0].scrollIntoView(true);", save_btn)
+        time.sleep(0.3)
+        try:
+            save_btn.click()
+        except Exception:
+            self.driver.execute_script("arguments[0].click();", save_btn)
+
+        # * หลัง save จะมี popup ให้ยืนยัน submit อีกครั้ง (selector เดียวกับ duplicated_cus_name_resolver)
+        # * ถ้าไม่มีก็ผ่านไป ไม่ error
+        try:
+            submit_btn = WebDriverWait(self.driver, 5).until(EC.element_to_be_clickable((
+                By.CSS_SELECTOR,
+                'body div.swal2-container div.swal2-modal.show-swal2.visible button.swal2-confirm.styled')))
+            submit_btn.click()
+        except Exception:
+            pass
+
+        popup = self.wait_and_get_popup(8)
+        popup_text = popup.text if popup else ""
+        if popup_text and not ("Save Successfully." in popup_text or "บันทึกข้อมูลสำเร็จ" in popup_text):
+            raise ValueError(f"บันทึกข้อมูลลูกค้า {cus_code} ไม่สำเร็จ: {popup_text[:120]}")
+        self.click_popup_confirm_button(timeout=5)
+        logger.info(f"Order {self.cus_order}: customer {cus_code} saved, changes={changes}")
+        self.app.report_manager.record_customer_result(
+            self.cus_order, "SYNCED", customer_code=cus_code)
 
 #! Deprecated: data ที่ดึงมาโดยตรงมันแยก part ที่อยู่สวยงามอยู่ละ ไม่ต้องตัดแต่ง มั้ง
 # * function แยก address:str ที่ได้จาก vatinfo ให้เป็น part ย่อย (เขต, แขวง, จังหวัด, ปณ.)-------------------------------------
@@ -8412,6 +8645,8 @@ class Bot_POS:
             'lname': 'null',
         }
 
+        status = ''
+        output = {}
         while not self.operation_thread.is_set():
             print("times = 1")
             response = self.smco_api.get_vatinfo(json_data)
@@ -8681,6 +8916,26 @@ class Bot_POS:
             # เอาข้อมูลลูกค้ามาเทียบกับตาราง Pattern ที่อยู่คนไทย
             tambon_data_address = resource_path("assets/tables/Addresscleaner_TambonData.xlsx")
             df_thai_addr = pd.read_excel(tambon_data_address)
+
+            # * Lazada บางออเดอร์ไม่ส่งอำเภอ/จังหวัดมาให้ กรองตารางด้วยค่าว่างจะไม่เหลือตัวเลือก
+            # * แล้วตกไปเดาตำบลจาก Google ทั้งที่ตารางตอบได้ จึงแยกจากที่อยู่ก้อนเดียวก่อน
+            def is_missing(value) -> bool:
+                text = str(value or '').strip()
+                return not text or text.lower() == 'nan'
+
+            resolved_parts = None
+            if is_missing(amphoe_short) or is_missing(province):
+                resolved_parts = resolve_address_parts(
+                    full_cus_address, postal_code, df_thai_addr,
+                    district_hint='' if is_missing(amphoe_short) else amphoe_short,
+                    province_hint='' if is_missing(province) else province)
+                if resolved_parts:
+                    amphoe_short = resolved_parts['district_th']
+                    province = resolved_parts['province_th']
+                    print("แยกอำเภอ/จังหวัดจากที่อยู่ได้:", amphoe_short, province)
+                else:
+                    print("แยกอำเภอ/จังหวัดจากที่อยู่ไม่ได้:", full_cus_address)
+
             allfiltered_df = df_thai_addr[
                 (df_thai_addr['PostCodeMain'].astype(str) == postal_code) &
                 (df_thai_addr['DistrictThaiShort'] == amphoe_short)
@@ -8691,26 +8946,42 @@ class Bot_POS:
             print("ตำบลที่เป็นไปได้: ", possible_tambons)
 
             decent_tambon: str = ""
-            for tambon in possible_tambons:
-                # * เขต แขวง อ ต ไรก็ตามเอาออกให้หมด
-                if "ตำบล" in tambon:
-                    clean_t = re.sub(r'\bตำบล\b', '', tambon)
-                elif "ต." in tambon:
-                    clean_t = re.sub(r'\bต.\b', '', tambon)
-                elif "แขวง" in tambon:
-                    clean_t = re.sub(r'แขวง', '', tambon)
-                else:
-                    clean_t = tambon
+            if resolved_parts:
+                # * แยกจากที่อยู่ได้แล้ว ไม่ต้องเดาจากรายการตำบลที่เป็นไปได้
+                decent_tambon = resolved_parts['tambon_th']
+            else:
+                for tambon in possible_tambons:
+                    # * เขต แขวง อ ต ไรก็ตามเอาออกให้หมด
+                    if "ตำบล" in tambon:
+                        clean_t = re.sub(r'\bตำบล\b', '', tambon)
+                    elif "ต." in tambon:
+                        clean_t = re.sub(r'\bต.\b', '', tambon)
+                    elif "แขวง" in tambon:
+                        clean_t = re.sub(r'แขวง', '', tambon)
+                    else:
+                        clean_t = tambon
 
-                # * ช่องว่างตั้งแต่ 1 อันขึ้นไป จะกลายเป็น โดนลบทั้งหมด
-                clean_t = re.sub(r'\s{1,}', '', clean_t)
+                    # * ช่องว่างตั้งแต่ 1 อันขึ้นไป จะกลายเป็น โดนลบทั้งหมด
+                    clean_t = re.sub(r'\s{1,}', '', clean_t)
 
-                if clean_t in full_cus_address:
-                    decent_tambon = clean_t
-                    break
+                    if clean_t in full_cus_address:
+                        decent_tambon = clean_t
+                        break
 
             # *ลบตำบลออก
             cleaned_address: str = self.app.get_pure_address(cus_address)
+
+            # * ลูปเดิมหาชื่อตำบลไทยในข้อความ จึงหาไม่เจอเมื่อที่อยู่เป็นอังกฤษ
+            # * (อำเภอ/จังหวัดอาจถูกเติมไว้แล้วตอนเปิดออเดอร์) ลองเทียบตารางทั้งไทย/อังกฤษก่อนไปเดาจาก Google
+            table_parts = None
+            if not decent_tambon:
+                table_parts = resolve_address_parts(
+                    full_cus_address, postal_code, df_thai_addr,
+                    district_hint='' if is_missing(amphoe_short) else amphoe_short,
+                    province_hint='' if is_missing(province) else province)
+                if table_parts:
+                    decent_tambon = table_parts['tambon_th']
+                    print("แยกตำบลจากที่อยู่ด้วยตารางได้:", decent_tambon)
 
             # * หาค่าตัวแปรที่เหมาะสมลงใน decent_tambon
             if decent_tambon:
@@ -8737,7 +9008,10 @@ class Bot_POS:
             print("ก่อนลบ", cleaned_address)
 
             # * เลือกว่าจะ ตำบล หรือ แขวง
-            if decent_tambon in cus_address and ("กรุงเทพ" in cus_address or "กทม" in cus_address):
+            if resolved_parts or table_parts:
+                # * ที่อยู่ที่แยกใหม่ ตัดชื่อตำบลออกไปแล้ว เทียบกับ cus_address ไม่เจอ ตัดสินจากจังหวัดที่ได้
+                decent_tambon = ("แขวง" if "กรุงเทพ" in province else "ตำบล") + decent_tambon
+            elif decent_tambon in cus_address and ("กรุงเทพ" in cus_address or "กทม" in cus_address):
                 decent_tambon = "แขวง" + decent_tambon
             elif decent_tambon in cus_address:
                 decent_tambon = "ตำบล" + decent_tambon
@@ -8764,10 +9038,15 @@ class Bot_POS:
 
         # * หาชื่อใบกำกับจาก vatinfo
         result = self.get_res_vatinfo(str(tax_num), str(branch_for_search_from_res))
+        vat_name = result.get('name', '') if isinstance(result, dict) else ''
 
-        # * กรณีหาจาก taxinfo ไม่มี ทำให้ต้อง หาจาก Excel ที่ import เข้ามา
-        if bool(result) == False:
-            print("no data from vatinfo, use manual data from excel instead")
+        # * กรณีหาจาก taxinfo ไม่มี หรือได้มาแต่จังหวัด/อำเภอ/ตำบลไม่ครบ (ตั้ง dropdown ที่อยู่ไม่ได้)
+        # * ทำให้ต้อง หาจาก Excel ที่ import เข้ามา
+        if not is_complete_tax_address(result):
+            if result:
+                print("vatinfo ตอบกลับมาแต่จังหวัด/อำเภอ/ตำบลไม่ครบ, use manual data from excel instead")
+            else:
+                print("no data from vatinfo, use manual data from excel instead")
             # * หาตำบล จาก address ที่ลูกค้าให้มา
             cus_address_from_table = self._address_seperator(self.app.data_frame, self.cus_order)
 
@@ -8782,10 +9061,16 @@ class Bot_POS:
                 'province': f'{self.app.cus_province.get()}',
                 'address': f'{self.app.cus_address}',
                 'postal_code': f"{self.app.nondistortedData['รหัสไปรษณีย์.1']}",
+                'source': TAX_INFO_SOURCE_EXCEL,
             }
+            # * ชื่อจาก vatinfo เป็นชื่อจดทะเบียน ยังใช้ได้แม้ที่อยู่ไม่ครบ ทิ้งแต่ที่อยู่
+            if vat_name:
+                manual_result_strcuture['name'] = vat_name
             result = manual_result_strcuture
         else:
-            result['name']
+            result['source'] = TAX_INFO_SOURCE_VAT
+
+        if vat_name:
             # * ตรวจสอบดูว่า ค่าที่ response กลับมา มีช่องว่างตามเงื่อนไขหรือไม่
             x = re.search(r"^ห้างหุ้นส่วนจำกัด\s|^บริษัท\s", result['name'])
 
@@ -9400,23 +9685,6 @@ if __name__ == "__main__":
     #     if ctrl_state and event.keycode == 67:
     #         event.widget.event_generate("<<Copy>>")
 
-    # * เทคนิคคือ เช็คว่า ascii คือไร แล้วดูด้วยว่า นอกจากรับแบบ ascii แล้วรับแบบ keysym(ตัวอักษรจริง)ว่าตรงกับ ascii ไหม ถ้าไม่ตรงแปลว่าคนละภาษาแน่นอน เพราะ มันจะได้ ??
-    # / มีไว้รองรับภาษาอื่นๆ ที่ไม่ใช่ภาษาอังกฤษโดยเฉพาะ เช่น ภาษาไทย
-    def _onKeyRelease(event):
-        # print("press :", event.keysym)
-        ctrl = (event.state & 0x4) != 0
-        if event.keycode == 88 and ctrl and event.keysym.lower() != "x":
-            event.widget.event_generate("<<Cut>>")
-
-        if event.keycode == 86 and ctrl and event.keysym.lower() != "v":
-            event.widget.event_generate("<<Paste>>")
-
-        if event.keycode == 67 and ctrl and event.keysym.lower() != "c":
-            event.widget.event_generate("<<Copy>>")
-
-        if event.keycode == 65 and ctrl and event.keysym.lower() != "a":
-            event.widget.event_generate("<<SelectAll>>")
-
     root = CTk()
     # * options
     ctk.set_appearance_mode("Light")
@@ -9434,7 +9702,6 @@ if __name__ == "__main__":
     # root.resizable(False, False)
 
     # * > ทำให้กด copy, paste, cut จากภาษาอะไรก็ได้
-    root.bind('<Key>', _onKeyRelease)
 
     # * > ทำให้กด F12 เพื่อกดปุ่ม Finish
     root.bind('<F12>', lambda event: app.finish_order())
