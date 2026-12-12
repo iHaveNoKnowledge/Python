@@ -274,11 +274,12 @@ class TestSyncSelectedCustomerRecord(unittest.TestCase):
         self.assertEqual(saved, 1)
         self.assertEqual(writes, ["บริษัท เกษมกิจ จำกัด (สำนักงานใหญ่)"])
 
-    def test_already_correct_record_is_not_saved(self):
+    def test_already_correct_record_is_still_saved_without_writes(self):
+        # กด save เสมอ แม้ค่าถูกอยู่แล้ว (ไม่เขียนค่าซ้ำ)
         writes, saved, _ = self._run("บริษัท เกษมกิจ จำกัด (สำนักงานใหญ่)",
                                      "บริษัท เกษมกิจ จำกัด (สำนักงานใหญ่)", "00000")
         self.assertEqual(writes, [])
-        self.assertEqual(saved, 0)
+        self.assertEqual(saved, 1)
 
     def test_branch_order_uses_shopee_branch_code(self):
         writes, saved, _ = self._run("บริษัท เกษม จำกัด (สาขาที่ 00006)",
@@ -331,7 +332,7 @@ class TestBeforeAfterReport(unittest.TestCase):
         ("ถูกอยู่แล้ว (ไม่ต้องบันทึก)",
          "บริษัท เกษมกิจ จำกัด (สำนักงานใหญ่)", "บริษัท เกษมกิจ จำกัด (สำนักงานใหญ่)", "00000",
          "สำนักงานใหญ่", None,
-         "บริษัท เกษมกิจ จำกัด (สำนักงานใหญ่)", "บริษัท เกษมกิจ จำกัด (สำนักงานใหญ่)", "00000", 0),
+         "บริษัท เกษมกิจ จำกัด (สำนักงานใหญ่)", "บริษัท เกษมกิจ จำกัด (สำนักงานใหญ่)", "00000", 1),
         ("EN ไม่ตรง TH (EN ต้องถูกบังคับให้เท่ากัน)",
          "บริษัท เกษมกิจ จำกัด (สำนักงานใหญ่)", "Kasemkij Co., Ltd.", "00000",
          "สำนักงานใหญ่", None,
@@ -446,13 +447,13 @@ class TestEffectiveBranchPriority(unittest.TestCase):
 
 class TestPersonalCustomer(unittest.TestCase):
     def test_personal_branch_order_without_code_writes_nothing(self):
-        # สาขาย่อย + รหัสประจำสาขาว่าง = Personal: ไม่มีวงเล็บ ไม่มี branchCode
+        # สาขาย่อย + รหัสประจำสาขาว่าง = Personal: ไม่มีวงเล็บ ไม่มี branchCode (ไม่เขียนค่า แต่ยังกด save)
         name = "ประภาส พูลเกษม"
         got = _sync_before_after(name, name, "", "สาขาย่อย", "สำนักงานใหญ่", column=None)
         self.assertEqual(got["name_th"], name)
         self.assertEqual(got["name_en"], name)
         self.assertEqual(got["branch"], "")
-        self.assertEqual(got["saved"], 0)
+        self.assertEqual(got["saved"], 1)
 
 
 class TestSelectedLabelSkip(unittest.TestCase):

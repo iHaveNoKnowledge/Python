@@ -59,6 +59,21 @@ def _focus_existing_view(key: tuple) -> bool:
         return False
 
 
+def _take_focus(win):
+    """ให้หน้าต่างที่เพิ่งเปิดได้ focus (Windows มักไม่ให้หน้าต่างใหม่แย่ง focus เอง)
+    เรียกซ้ำอีกครั้งหลัง 300 ms เพราะ CustomTkinter ตั้ง focus ให้ช้า"""
+    def _go():
+        try:
+            if win.winfo_exists():
+                win.deiconify()
+                win.lift()
+                win.focus_force()
+        except Exception:
+            pass
+    win.after_idle(_go)
+    win.after(300, _go)
+
+
 def _register_view(key: tuple, win):
     _VIEW_WINDOWS[key] = win
 
@@ -67,6 +82,7 @@ def _register_view(key: tuple, win):
             _VIEW_WINDOWS.pop(key, None)
 
     win.bind("<Destroy>", _on_destroy, add="+")
+    _take_focus(win)
 
 
 def _tk_parent(widget):

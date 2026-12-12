@@ -45,7 +45,7 @@ from functions.utils.helpers import resource_path
 from functions.utils.report_manager import TestReportManager
 from functions.name_translator import translate_name
 from functions.customer_name import (build_customer_name, skip_translation_for, is_hq_customer_match,
-                                     expected_branch_code, plan_customer_record_fix, selected_label_is_ok,
+                                     expected_branch_code, plan_customer_record_fix,
                                      customer_code_from_label)
 from functions.lazada_data import (normalize_postcode, is_blank_search_value,
                                    is_complete_tax_address, remember_tax_info,
@@ -1157,15 +1157,15 @@ class MyApp:
             self.accl_dir_label.grid(row=0, column=1, padx=5)
             self.accl_dir_namedisplay_on_btn.grid(row=0, column=2, padx=5)
             self.open_accel_file_btn.grid(row=0, column=3, padx=5)
-            self.add_trans_to_accel_file_btn.grid(row=0, column=4, padx=5)
+            self.accel_view_btn.grid(row=0, column=4, padx=5)
+            self.add_trans_to_accel_file_btn.grid(row=0, column=5, padx=5)
 
             # Grid accel mode buttons on entry_frame
-            self.accl_start_btn.grid(row=0, column=5, padx=5)
-            self.accel_skip_btn.grid(row=0, column=6, padx=5)
-            self.accel_del_btn.grid(row=0, column=7, padx=5)
-            self.accel_stop_all_btn.grid(row=0, column=8, padx=5)
-            self.display_acc_btn.grid(row=0, column=9, padx=5)
-            self.accel_view_btn.grid(row=0, column=10, padx=5)
+            self.accl_start_btn.grid(row=0, column=6, padx=5)
+            self.accel_skip_btn.grid(row=0, column=7, padx=5)
+            self.accel_del_btn.grid(row=0, column=8, padx=5)
+            self.accel_stop_all_btn.grid(row=0, column=9, padx=5)
+            self.display_acc_btn.grid(row=0, column=10, padx=5)
 
         # * ถ้า Accel mode ไม่ทำงาน
         else:
@@ -1410,6 +1410,8 @@ class MyApp:
             ),
             fg_color="#969696",
             text_color="#000",
+            width=50,
+            height=25,
         )
 
         # * > Log in button component
@@ -5310,7 +5312,6 @@ class Bot_POS:
                     self.select_cus_name_from_lis
                 )
                 print("click แล้ว")
-                self.sync_selected_customer_record_safe()
                 break
 
             except ValueError as ve:
@@ -5432,6 +5433,7 @@ class Bot_POS:
 
     def add_new_customer(self, cb=None):
         self.current_checkpoint = "สร้างลูกค้าใหม่ (add_new_customer)"
+        self._dup_cus_code = None
         # * ขอใบกำกับป่าว
         if self.app.is_tax_required.get():
             print("Tax_needed")
@@ -5456,6 +5458,12 @@ class Bot_POS:
                 if self.app.is_tax_required.get():
                     self.current_checkpoint = "ปรับแต่งข้อมูลลูกค้า (ชื่อซ้ำ/เปลี่ยนเป็นขอใบกำกับภาษีเต็มรูปแบบ)"
                     self.duplicated_cus_name_resolver(cus_code_element)
+                    # * ใบกำกับบริษัทเท่านั้น: เช็คหน้าลูกค้าครั้งเดียวหลังชื่อซ้ำ (ใบกำกับบุคคลไม่เข้าหน้านี้)
+                    shopee_code = self.app.data_frame[self.app.target_row]['รหัสประจำสาขา'].iloc[0]
+                    is_personal = expected_branch_code(
+                        str(self.app.branch_type), self.app.tax_branch_num.get(), shopee_code) == ''
+                    if self._dup_cus_code and not is_personal:
+                        self.sync_customer_record_after_duplicate(self._dup_cus_code)
             else:
                 raise ValueError("Popup not found after adding customer.")
 
@@ -8424,6 +8432,7 @@ class Bot_POS:
         matched_obj = re.search(r'^[c,C].\d*', self.dup_popup_content, re.MULTILINE)
         print("matched_obj:", matched_obj)
         self.cus_code = matched_obj.group()
+        self._dup_cus_code = self.cus_code
         current_url = self.driver.current_url
         matched_str = re.search(r'\/[A-z].*', current_url).group()
         self.origin = current_url.replace(matched_str, '')
@@ -8477,23 +8486,10 @@ class Bot_POS:
         except:
             pass
 
-    def sync_selected_customer_record_safe(self):
-        """เรียกหลังเลือกลูกค้าใน SMCO: อ่านรหัสลูกค้าจาก dropdown แล้วซิงก์ชื่อ/สาขา (ไม่ให้ error ทำ order ล้ม)"""
+    def sync_customer_record_after_duplicate(self, cus_code: str):
+        """เรียกเฉพาะหลัง add ลูกค้าแล้วเจอ popup ชื่อซ้ำ (ใบกำกับบริษัท) และเรียกครั้งเดียวต่อ order
+        ไม่ให้ error ทำ order ล้ม"""
         try:
-            label = self.driver.find_element(By.XPATH, self.cus_name_dropdown_elmt_loc).get_attribute("textContent") or ""
-            cus_code = customer_code_from_label(label)
-            if not cus_code:
-                logger.warning(f"Order {self.cus_order}: sync customer record skipped, no code in '{label}'")
-                return
-            # * ชื่อและวงเล็บสาขาใน dropdown ถูกอยู่แล้ว -> ไม่ต้องเข้าหน้าลูกค้า (ยังไม่ตรวจ branchCode)
-            try:
-                shopee_code = self.app.data_frame[self.app.target_row]['รหัสประจำสาขา'].iloc[0]
-                if selected_label_is_ok(label, self.app.cus_name.get(), self.app.branch_type,
-                                        self.app.tax_branch_num.get(), shopee_code):
-                    logger.info(f"Order {self.cus_order}: ชื่อ/สาขาใน dropdown ถูกแล้ว ข้ามการซิงก์หน้าลูกค้า ({cus_code})")
-                    return
-            except Exception as skip_err:
-                logger.warning(f"Order {self.cus_order}: เช็คข้ามการซิงก์ไม่ได้ ทำการซิงก์ตามปกติ: {skip_err}")
             self.sync_selected_customer_record(cus_code)
         except RefreshRequiredException:
             raise
@@ -8543,10 +8539,7 @@ class Bot_POS:
             name_th_el.get_attribute("value"), name_en_el.get_attribute("value"),
             branch_el.get_attribute("value"), expected)
         print(f"Order: {self.cus_order}: sync {cus_code} changes={changes} expected_branch={expected!r}")
-        if not changes:
-            logger.info(f"Order {self.cus_order}: customer {cus_code} already matches, no save")
-            return
-
+        # * กด save เสมอ แม้ค่าไม่ต้องแก้ (ตามที่ผู้ใช้เลือก)
         if 'name_th' in changes:
             self.js_input_value(name_th_el, changes['name_th'])
         if 'name_en' in changes:
@@ -8564,12 +8557,22 @@ class Bot_POS:
         except Exception:
             self.driver.execute_script("arguments[0].click();", save_btn)
 
+        # * หลัง save จะมี popup ให้ยืนยัน submit อีกครั้ง (selector เดียวกับ duplicated_cus_name_resolver)
+        # * ถ้าไม่มีก็ผ่านไป ไม่ error
+        try:
+            submit_btn = WebDriverWait(self.driver, 5).until(EC.element_to_be_clickable((
+                By.CSS_SELECTOR,
+                'body div.swal2-container div.swal2-modal.show-swal2.visible button.swal2-confirm.styled')))
+            submit_btn.click()
+        except Exception:
+            pass
+
         popup = self.wait_and_get_popup(8)
         popup_text = popup.text if popup else ""
         if popup_text and not ("Save Successfully." in popup_text or "บันทึกข้อมูลสำเร็จ" in popup_text):
             raise ValueError(f"บันทึกข้อมูลลูกค้า {cus_code} ไม่สำเร็จ: {popup_text[:120]}")
         self.click_popup_confirm_button(timeout=5)
-        logger.info(f"Order {self.cus_order}: customer {cus_code} updated {changes}")
+        logger.info(f"Order {self.cus_order}: customer {cus_code} saved, changes={changes}")
         self.app.report_manager.record_customer_result(
             self.cus_order, "SYNCED", customer_code=cus_code)
 

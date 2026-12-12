@@ -93,6 +93,58 @@
 
 ## 📦 3. ประวัติการแก้ไขแต่ละเวอร์ชัน (Changelog)
 
+### [ver5.x.x] - 2026-12-12 (ลูกค้าใบกำกับบุคคล/บริษัท: ไม่เข้าหน้าลูกค้าหลังเลือกจากรายการ; เข้าเฉพาะใบกำกับบริษัทที่ชื่อซ้ำ)
+
+- [X] **[เลือกลูกค้าแล้วค้างที่หน้า SMCO :: ลูกค้า]**:
+  - **เหตุผล**: หลังคลิกชื่อลูกค้าจาก ul bot ยังเรียก `sync_selected_customer_record_safe` เพื่อตรวจชื่อ/branchCode ทำให้ใบกำกับบุคคลที่ป้ายมีวงเล็บเปิดหน้าลูกค้า แล้วค้างโดยไม่มีรหัสลูกค้า
+  - **แก้** (`autopage_MKII_ver5.x.x.py`): ลบการเรียก sync หลังคลิกจาก ul ทั้งบุคคลและบริษัท; `sync_customer_record_after_duplicate(cus_code)` เรียกจาก `add_new_customer()` หลัง `duplicated_cus_name_resolver` เท่านั้น และเรียกเฉพาะใบกำกับบริษัท (รหัสสาขาไม่ว่าง) ครั้งเดียวต่อ order; `duplicated_cus_name_resolver` เก็บรหัสซ้ำใน `_dup_cus_code`
+  - **ไม่ได้แตะ**: เส้นทางแก้ที่อยู่ที่เปิดหน้าลูกค้า; `duplicated_cus_name_resolver` ยังทำงานเดิมกับใบกำกับบุคคลที่ชื่อซ้ำ
+  - **เทสต์**: `tests/test_customer_dup_sync_flow.py` (บุคคลซ้ำไม่เข้าหน้า, บริษัทซ้ำเข้า 1 ครั้ง, เพิ่มสำเร็จไม่เข้า); `test_customer_hq_select`, `test_customer_name`, `test_customer_edit_info`, `test_customer_modal_test_handler` ผ่าน
+  - **ยังไม่ได้ทดสอบ**: เส้นทางเลือกจาก ul บน SMCO จริง (ยืนยันจากการลบการเรียกในโค้ดเท่านั้น)
+- [X] **[ลูกค้าถูก Add ซ้ำวนลูป: ตัดรหัสลูกค้าผิดตำแหน่ง]**:
+  - **เหตุผล**: `_CODE_SPLIT_RE = [^-]-(.*)` ตัดที่ขีดตัวแรกในชื่อ เช่น `ดับเบิ้ลยู-เวลเนส` ทำให้ชื่อไม่ตรงกับ ul จึง Add ใหม่ซ้ำทุกรอบ
+  - **แก้** (`functions/customer_name.py`): ตัดเฉพาะรหัสนำหน้าที่มีตัวเลข ขีดในชื่อไม่ถูกตัด
+- [X] **[หน้าลูกค้า: กด save เสมอ และกด submit ที่ popup ยืนยันหลัง save]**:
+  - **แก้** (`autopage_MKII_ver5.x.x.py`): `sync_selected_customer_record` ไม่ return ก่อน save แม้ไม่มีค่าที่ต้องแก้; หลังกด save รอปุ่ม submit (selector เดียวกับ `duplicated_cus_name_resolver`) แล้วกด ถ้าไม่มีก็ผ่าน
+  - **เทสต์**: ปรับ 3 เคสใน `test_customer_hq_select` จากคาดหวัง "ไม่ save" เป็น "save" (ไม่เขียนค่าซ้ำ)
+  - **gate `jev`**: แก้ทั้งสามข้อด้วย P(safe) 0.41 (regex), 0.39 (save เสมอ) หลังผู้ใช้สั่งให้ทำ; ข้อ submit ไม่ได้รัน gate
+  - **ยังไม่ได้ทดสอบ**: popup submit และการ save บน SMCO จริง (เทสต์ใช้ fake driver)
+
+### [ver5.x.x] - 2026-12-12 (หน้าต่างดู Accel: ปรับคอลัมน์ได้ + เลือกชีตได้; ย้ายปุ่ม View; ปุ่มเลือกใส่ Transfer ขนาดเท่า View)
+
+- [X] **[Accel viewer: ปรับความกว้างคอลัมน์ และสลับชีต]**:
+  - **เหตุผล**: คอลัมน์ในหน้าต่างเดิมปรับขนาดไม่ได้ ข้อความยาวถูกตัดจนอ่านไม่ครบ และดูได้เฉพาะชีต `Processed_Logs`
+  - **แก้**: `functions/accel_viewer.py` เปลี่ยนจาก Text เป็น `ttk.Treeview` (ลากเส้นคั่นหัวคอลัมน์เพื่อปรับความกว้างได้, เลือกหลายแถวด้วย Shift/Ctrl) เพิ่มตัวเลือกชีตจาก `list_sheets`/`read_sheet` ชีตเริ่มต้นคือ `Processed_Logs` ถ้ามี; หัวคอลัมน์ว่างแสดงเป็น `Column N`
+  - **เปลี่ยนพฤติกรรม**: การคัดลอกเป็นทั้งแถว (ค่าเต็มทุกคอลัมน์) ไม่ใช่ช่วงสี่เหลี่ยมเซลล์แบบเดิม เพราะ Treeview เลือกทีละช่องไม่ได้
+  - **เทสต์**: `tests/test_accel_viewer.py` (ลบเทสต์ `_display` ที่ไม่มีแล้ว, เพิ่มเทสต์รายชื่อชีต/อ่านชีตอื่น/ชีตเริ่มต้น) + smoke บน GUI ด้วยไฟล์ `Accel_mode11_12_2026.xlsx` (สำเนา): สลับไป `Sheet1` ได้, หัวและจำนวนแถวตรงกับชีต
+- [X] **[Accel viewer: คัดลอกทีละเซลล์]**:
+  - **เหตุผล**: Ctrl+C คัดลอกทั้งแถวเสมอ ทำให้ต้องการค่าเพียงเซลล์เดียวไม่ได้
+  - **แก้**: `functions/accel_viewer.py` จำเซลล์ที่คลิกล่าสุด (`<Button-1>`, หาคอลัมน์จาก `bbox`) Ctrl+C คัดลอกค่าเฉพาะเซลล์นั้นเมื่อแถวนั้นยังถูกเลือกอยู่ Ctrl+Shift+C คัดลอกทั้งแถวแบบเดิม
+  - **เทสต์**: smoke บน GUI กับสำเนา `accel_copy.xlsx`: คลิกคอลัมน์ที่ 2 แล้ว Ctrl+C ได้ค่า `TH269825980576W`, Ctrl+Shift+C ได้ 8 tab ต่อแถว (ยังไม่ทดสอบด้วยเมาส์จริง)
+  - **Gate**: `jev` ให้ 0.75 ก่อนแก้ (ต่ำกว่า 0.80) ผู้ใช้สั่งให้ทำตามแผนต่อ
+- [X] **[CP Patterns: หน้าย่อยที่เปิดใหม่ไม่ได้ focus]**:
+  - **เหตุผล**: เปิดหน้าย่อย (price list / pattern detail) จากหน้า CP Patterns แล้ว focus ยังอยู่ที่หน้าก่อนหน้า
+  - **แก้**: `functions/cp_pattern_viewer.py` เพิ่ม `_take_focus` เรียกจาก `_register_view` ให้หน้าต่างใหม่ `deiconify`/`lift`/`focus_force` ทั้งตอนว่างและหลัง 300 ms
+  - **เทสต์**: `tests/test_cp_pattern*.py` 30 เคสผ่าน + smoke GUI: หน้าต่างที่ลงทะเบียนล่าสุดได้ focus (ยังไม่ทดสอบการเปิดจากเมนูจริง)
+  - **Gate**: `jev` ให้ 0.77 (ต่ำกว่า 0.80) ผู้ใช้ยอมรับและสั่งให้ทำต่อ
+- [X] **[Auto-Inv: cp_name = None ทำให้ dc_amount/oc_amount ไม่ถูกปรับราคา]**:
+  - **เหตุผล**: แถว cp_data ที่ `cp_name` เป็น `None` (ตัวสัญญาณ bypass) ถูก `return`/`continue` ก่อนถึงการปรับ OC/DC ทำให้ SKU `PR5-000631` (แถว 268, dc_amount 1131) ไม่ถูกลดราคา (order 261211KP1KE25X)
+  - **แก้**: `functions/pos/pricing_engine.py` เพิ่ม `has_oc_dc_adjustment` ทั้งสามจุดที่ bypass ข้ามทั้งแถว (ราว 5649, 5954, และใน `apply_chosen_pricing_candidate`) ตอนนี้ bypass หมายถึงไม่เลือกคูปองอย่างเดียว ถ้าแถวมี OC/DC เป็นตัวเลขหรือ `auto` จะปรับราคาตามยอดนั้น แถว bypass ที่ไม่มี OC/DC ยังข้ามเหมือนเดิม
+  - **ยังไม่แก้**: loop `diff > 0` (ราว 5445) ที่ bypass ยัง `break` ก่อนอ่าน oc_amount (ยังไม่เปลี่ยนเพราะเป็นการคิดราคาขึ้น)
+  - **เทสต์**: `tests/test_bypass_cp_dc_adjustment.py` (3 เคส) + เทสต์ pricing ที่เกี่ยวข้อง 52 เคสผ่าน; `test_seller_voucher_pricing` 2 เคสล้มเหลวเหมือนรายการค้างเดิมใน CLAUDE.md
+  - **ยังไม่ทดสอบบน SMCO จริง**: ยังไม่ได้ยืนยันกับ order 261211KP1KE25X
+  - **ข้อจำกัด (ตรวจจาก log ภายหลัง)**: order 261211KP1KE25X ไม่ได้ผ่านเส้นทางนี้ เพราะแถว 268 มี `usage_start_date = 2026-12-12` แต่ order สั่งวันที่ 2026-12-11 15:21 `find_all_cp_candidates_from_excel` จึงตัดแถวนี้ออกก่อนถึงการปรับราคา (log: `no matching sale_price ... Available prices in valid date range: [1662]`) ผลคือ `Order skipped, CP/DC not set`
+  - **Gate**: `jev` ให้ 0.68 (ต่ำกว่า 0.80) ผู้ใช้สั่งให้ทำตามแผน
+- [X] **[Auto-Inv: ความหมายของ cp_name = NONE / no / ว่าง]**:
+  - **ความหมาย (ผู้ใช้กำหนด)**: `NONE` = ไม่แตะคูปองบน SMCO แต่ปรับ DC/OC ตามค่าในแถว; `no` = เอาคูปองและ Auto Top-up ออกทั้งหมดบน SMCO แล้วไม่ปรับ DC/OC ของแถว; ว่าง = คงเดิม (ไม่มี OC/DC จะหยุดด้วย `CP/DC not set`)
+  - **แก้**: `functions/pos/pricing_engine.py` เพิ่ม `is_clear_all_cp` (ตรงตัว `no` ไม่สนตัวพิมพ์, ไม่รวม `NO CP`/`NO_CP`), `clear_all_cp_on_smco` (ใช้ `cp_sonic_blow_process` กับ token `__CLEAR_ALL__` ที่ไม่ตรงคูปองใด เพื่อปลดทุกคูปองและกด OK), เรียกจาก `apply_chosen_pricing_candidate` และ loop diff > 0; ตัวจับคู่ SMCO นับ `no` เป็นชุดไม่มีคูปอง (กันการจับ substring กับชื่อคูปอง); diff > 0 แถว NONE ที่มี oc_amount ปรับ OC ได้แทนการถูกข้าม
+  - **เทสต์**: `tests/test_clear_all_cp_marker.py` (5 เคส) และ `tests/test_bypass_dc_process_mismatch.py` (1 เคส, แก้ setUp ให้จำลอง scan SMCO) รวมเทสต์ pricing ที่เกี่ยวข้อง 58 เคสผ่าน; `test_seller_voucher_pricing` 2 เคสล้มเหลวเหมือนรายการค้างเดิม
+  - **ยังไม่ทำ**: ชีต `hint` ใน `tables/cp_data.xlsx` (ไฟล์ข้อมูลจริง ต้องสำรองไฟล์และได้รับอนุมัติก่อน)
+  - **ยังไม่ทดสอบบน SMCO จริง**: ค่า `no` ใช้ `cp_sonic_blow_process` กับ token สมมติ ต้องยืนยันว่าปลดคูปองทั้งหมดและกด OK ได้จริง
+  - **Gate**: `jev` ให้ 0.54 (ต่ำกว่า 0.80) ผู้ใช้สั่งให้ทำต่อตามแผน
+- [X] **[Accel GUI: ย้ายปุ่ม View และลดขนาดปุ่มเลือกใส่ Transfer]**:
+  - **แก้** (`autopage_MKII_ver5.x.x.py`): ปุ่ม `View` อยู่ถัดจากปุ่ม `open` (คอลัมน์ 4) ปุ่ม `เลือกใส่ Transfer` ขนาด 50×25 เท่าปุ่ม View ข้อความยาวอาจถูกตัดในปุ่มขนาดนี้
+
 ### [ver5.x.x] - 2026-12-11 (ราคาตั้งต้นใช้ price list ณ ตอนออกบิล ไม่ใช่วันสั่งซื้อ — ไม่แนะนำ CP ทั้งที่ใช้ได้)
 
 - **ปัญหา**: ออเดอร์ `261209F4THV7XB` SKU `MNL-002574` ราคาที่ต้องออก 4,660 บอทบันทึก `"ไม่มี pattern, cp/dcที่พบ: 2 อัน"` ทั้งที่ `DC2611280001` (2,400) + `CP2612090024` (500) บน SMCO ได้ 4,660 พอดี
