@@ -893,6 +893,42 @@ class TestCouponDateSuggestion(unittest.TestCase):
             self.assertEqual(str(new_row["last_used_cp"]).strip(), "DC2610280002")
             self.assertAlmostEqual(float(new_row["last_actual_price"]), 6503.0, places=2)
 
+    def test_record_pos_cart_summary_matches_order_price_not_pre_dc_cart_price(self):
+        """ออเดอร์ราคา 1659 (ราคาขายในไฟล์ออเดอร์) ตะกร้า POS ยัง 2790 ก่อนหัก DC
+        ต้องจับคู่แถว 1659 เดิม และห้ามสร้างแถว sale_price=2790 ใหม่"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            excel_path = os.path.join(tmpdir, "cp_data.xlsx")
+            df = pd.DataFrame([
+                {"sku": "PR5-000631", "sale_price": 1659.0, "cp_name": "", "dc_amount": 1131.0,
+                 "usage_start_date": "", "usage_end_date": "", "last_order_id": "", "last_used_cp": "",
+                 "last_actual_price": ""}
+            ])
+            df.to_excel(excel_path, index=False)
+
+            self.mock_app.cp_table_location = excel_path
+            self.mock_app.cp_df = df
+            self.mock_app.items = [{
+                "เลขอ้างอิง SKU (SKU Reference No.)": "PR5-000631",
+                "ราคาขาย": 1659.0,
+                "ราคาขายสุทธิ": 1659.0,
+                "จำนวน": 1,
+            }]
+
+            reconciler = POSPricingReconciler(self.mock_bot)
+            reconciler._dual_cp_loader = MagicMock()
+            reconciler.scrape_pos_cart_items = MagicMock(return_value=[
+                {"sku": "PR5-000631", "unit_net": 2790.0, "coupons": "NONE"}
+            ])
+
+            reconciler.record_pos_cart_summary_to_excel("261211KP1KE25X")
+
+            res_df = pd.read_excel(excel_path)
+            self.assertEqual(len(res_df), 1, "ต้องไม่สร้างแถว sale_price=2790 ใหม่")
+            self.assertFalse((res_df["sale_price"] == 2790.0).any())
+            row = res_df.iloc[0]
+            self.assertEqual(str(row["last_order_id"]).strip(), "261211KP1KE25X")
+            self.assertAlmostEqual(float(row["last_actual_price"]), 2790.0, places=2)
+
     def test_record_pos_cart_summary_gas_payload_not_prefilled_from_wrong_price_row(self):
         """ทดสอบว่าเมื่อไม่มีแถวตรงราคา payload ที่ push ขึ้น GAS ต้องไม่ prefill
         cp_name/suggested_* จากแถวราคาผิด (กันข้อมูลผิดราคาแพร่เข้า GAS)"""

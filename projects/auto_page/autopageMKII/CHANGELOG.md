@@ -93,6 +93,55 @@
 
 ## 📦 3. ประวัติการแก้ไขแต่ละเวอร์ชัน (Changelog)
 
+### [ver5.x.x] - 2026-12-13 (คำแนะนำ Seller Voucher ต้องรวม DC top-up ที่ติดบนหน้า POS ด้วย)
+
+- [X] **[MNL-002516 (ออเดอร์ 261212MNVS55KK): บอทแนะนำแค่ CP2612110030 ทั้งที่มี DC2611280001 top-up ติดมาตั้งแต่ต้น]**:
+  - **เหตุผล**: เส้น Seller Voucher (UNCONFIGURED) ใช้ผล `find_suggested_cp_for_discount(require_seller_voucher=True)` เป็น suggested_cp โดยตรง ไม่ได้รวม top-up ที่อยู่ใน `last_preselected_smco_coupons` ต่างจากเส้น diff > 0 ที่รวมอยู่แล้ว
+  - **แก้** (`functions/pos/pricing_engine.py`, Phase 1): เติมรหัสที่ขึ้นต้นด้วย DC จาก `last_preselected_smco_coupons` เข้า suggested_cp เฉพาะเมื่อมีคำแนะนำ Seller Voucher อยู่แล้ว ไม่เปลี่ยนการเลือกคูปองหรือการคำนวณราคา
+  - **ยังไม่รู้**: ค่า OC ที่ถูกต้อง (5088 − ราคาหลัง DC+CP) ต้องใช้ราคาที่ SMCO แสดงจริงเมื่อมี DC2611280001 + CP2612110030 ยังไม่มีข้อมูลนี้
+  - **ผลรันทดสอบ 15:47 (ยังไม่ผ่าน)**: `last_preselected_smco_coupons` ไม่มี DC2611280001 จึงไม่ได้เติม DC; คำแนะนำยังเป็น CP2612110030 เดียว และ SKU ยังขึ้น UNCONFIGURED
+  - **หมายเหตุ**: แถว MNL-002516 ว่าง cp_name/usage date หลังผู้ใช้ลบแถวเองแล้วให้บอทสร้างใหม่ (ไม่ใช่บอทล้างเอง)
+  - **ข้อมูลจาก SMCO (ภาพหน้าจอ 15:54)**: ราคาฐาน 5,280; CP2612110030 −150; DC2611280001 −100 (ติดมาตั้งแต่แรก) รวม 5,030; OC ที่ต้องใช้ = 58 (5,088 − 5,030)
+  - **เพิ่มล็อกอ่านอย่างเดียว** (`functions/pos/pricing_engine.py`): `get_product_coupon_flags` และ `[coupon-flags]` ใน scan บันทึก couponType/basicFlag/conditionFlag ของคูปองใน response เพื่อยืนยันกฎคูปองติดอัตโนมัติ (design: couponType 10520001 + basicFlag true + conditionFlag false) ยังไม่ใช้ตัดสินใจ; gate `jev` 0.91 (ล็อกอย่างเดียว; การใช้ค่าตัดสินใจ 0.78 ต่ำกว่าเกณฑ์จึงยังไม่ทำ)
+  - **เทสต์**: ชุดเทสต์ที่เกี่ยวข้อง 82 ข้อผ่าน
+  - **สูตรที่ยืนยันแล้ว (ผู้ใช้ยืนยัน)**: ยิงขายขึ้น 5,180 (รวม DC2611280001 −100 จากฐาน 5,280) → OC = 5,238 − 5,180 = 58 → 5,180 − 150 (SV) + 58 = 5,088
+  - **ข้อมูลจริงที่แก้** (`tables/cp_data.xlsx` แถว 303 Sheet1, MNL-002516): เติมเฉพาะช่องว่าง cp_name = `CP2612110030 DC2611280001`, usage 2026-12-11 00:00:01 ถึง 2026-12-31 23:59:59, oc_amount = 58; สำรองไฟล์ `cp_data_backup_before_MNL002516_oc58_20261213_160729.xlsx`
+  - **แก้โค้ด** (`functions/pos/pricing_engine.py`, Phase 1 เส้น UNCONFIGURED): คำนวณ suggested_oc_amount = (expected + SV) − actual ก่อนใส่ SV (เฉพาะผลบวก) แล้วบันทึกเป็นคำแนะนำใน cp_data; ไม่ใส่ OC จริงในรอบนี้; gate `jev` 0.89; ชุดเทสต์ที่เกี่ยวข้อง 82 ข้อผ่าน (ยังไม่มีเทสต์เฉพาะสูตรนี้); ยังไม่ได้ทดสอบบน SMCO จริง
+  - **gate `jev`**: 0.83 (ผ่าน)
+  - **เทสต์**: ชุดเทสต์ที่เกี่ยวข้อง 65 ข้อผ่าน ยังไม่มีเทสต์ใหม่สำหรับเส้นนี้
+  - **ข้อมูลจริง**: แก้ `suggested_cp` ของแถว MNL-002516 (แถว 281 ชีต Sheet1) เป็น `CP2612110030 DC2611280001` หลังสำรองไฟล์ `cp_data_backup_before_MNL002516_20261213_154525.xlsx` ไม่ได้แก้ cp_name และ oc_amount (gate `jev` 0.43 ต่ำกว่า 0.90 ผู้ใช้สั่งแก้เอง)
+  - **ยังไม่ได้ทดสอบ**: บน SMCO จริง
+
+### [ver5.x.x] - 2026-12-13 (conflict_resolver หายเพราะบอทเขียนทับทั้งไฟล์ cp_data; เพิ่มล็อก admin)
+
+- [X] **[ชีต conflict_resolver (admin_selection) หายทุกครั้งที่บอทอัปเดต cp_data]**:
+  - **เหตุผล**: `df.to_excel(excel_path)` ใน 4 จุดของ `pricing_engine.py` (sync_product_master_coupon_dates, add_missing_cp_to_excel, record_pos_cart_summary, update ~6265) เขียนทับทั้งเล่มเหลือชีตเดียว ล็อก 2026-12-13 10:39:59 ตามด้วย `[Admin Lookup] rows=0` ที่ 10:40:12 และไฟล์ถูกสร้างแถว PENDING ใหม่ที่ admin_selection ว่างเวลา 10:40:30
+  - **แก้** (`functions/pos/pricing_engine.py`): helper `_write_first_sheet_keep_others` เขียนเฉพาะชีตแรกและคงชีตอื่นไว้ ถ้าอ่านชีตอื่นไม่ได้จะ raise ก่อนเขียน (กันข้อมูลหาย)
+  - **เพิ่มล็อก**: `get_admin_resolver_override` บันทึก `[Admin Lookup]` ทุกครั้ง พร้อมจำนวนแถวและเหตุผลที่คืนว่าง; เปลี่ยน `print` เป็น `logger.error`
+  - **เทสต์**: `tests/test_cp_write_keeps_conflict_sheet.py` (2 ข้อ) ผ่าน; ชุดเทสต์ pricing ที่เกี่ยวข้อง 65 ข้อผ่าน; เทสต์ทั้งชุด 413 ข้อ: ผ่านยกเว้นที่รู้อยู่แล้ว (test_seller_voucher_pricing 2 ข้อ), และ 5 โมดูลที่ import ไม่ได้เพราะไม่มี `pytest` ในเครื่อง
+  - **gate `jev`**: ล็อก 0.93 (ผ่าน); การเขียนทับ 0.71 (ผู้ใช้สั่งให้ทำ)
+  - **ยังไม่ได้ทำ**: คืนแถว admin ที่หาย (ผู้ใช้ต้องกรอกใหม่), ลบแถว cp_data ซ้ำ (row 276/277 ของ MNL-002548) รอการสำรองไฟล์และอนุมัติ
+  - **ยังไม่ได้ทดสอบ**: บน SMCO จริง
+
+
+- [ ] **[admin_selection ที่กรอกใน conflict_resolver ไม่ถูกใช้ (SKU MNL-002548 ราคา 3000)]**:
+  - **หลักฐาน**: ล็อก 2026-12-13 10:16:58 ขึ้น `Conflict Resolver` 2 ชุด แล้วเข้าเงื่อนไข `admin_cand is None` (บรรทัดเตือน "หยุดเพื่อให้ตรวจสอบก่อน") ทั้งที่แถว admin_selection = `CP2612030009 CP2612020023` status APPROVED อยู่ในไฟล์ที่แอปใช้ (keyring `session_cp_path`)
+  - **ที่ตรวจแล้ว**: เรียก `get_admin_resolver_override` ตรงด้วยไฟล์เดียวกันได้ค่าถูกต้อง; `load_conflict_resolver_df` อ่านแถวถูก; เทสต์ conflict 4 ข้อ ผ่าน
+  - **เพิ่ม** (`functions/pos/pricing_engine.py`): `get_admin_resolver_override` บันทึกล็อก `[Admin Lookup]` ทุกครั้ง (จำนวนแถว, จำนวนแถว sku+ราคาตรง, เหตุผลที่คืนว่าง) และเปลี่ยน `print` เป็น `logger.error` ค่าที่คืนไม่เปลี่ยน
+  - **gate `jev`**: 0.93 (ผ่าน)
+  - **ยังไม่ได้แก้**: สาเหตุที่ทำให้อ่าน admin ได้ว่างในรอบจริง (รอล็อกรอบถัดไป), และแถว cp_data ซ้ำ (row 276 SHOPEE / row 277 ไม่มี marketplace) ที่ถูกสร้างโดย `_record_missing_cp_with_dates`
+  - **ยังไม่ได้ทดสอบ**: บน SMCO จริง
+
+### [ver5.x.x] - 2026-12-12 (บันทึก cp_data ใช้ราคาตามออเดอร์ ไม่ใช้ราคาตะกร้าก่อนหัก DC/OC จนเกิดแถวผี)
+
+- [X] **[order 261211KP1KE25X สร้าง cp_data แถว PR5-000631 ราคา 2790 ทั้งที่ออเดอร์ราคา 1659]**:
+  - **เหตุผล**: auto_inv ผ่านการตรวจราคาแล้ว `reconcile_and_verify` เรียก `record_pos_cart_summary_to_excel` และ `finish_order()` ต่อทันที (ไม่มีการกดเอง) ตัวบันทึกใช้ราคาตะกร้า POS (`unit_net` = 2790 ก่อนหัก DC) ไปจับคู่แถว ไม่เจอ จึงสร้างแถวใหม่ที่ `sale_price=2790`
+  - **แก้** (`functions/pos/pricing_engine.py`): ตัวบันทึกใช้ `ราคาขาย` ของแถวออเดอร์เป็น `sale_price` ทั้งตอนจับคู่และตอนสร้างแถวใหม่; `last_actual_price` ยังเป็นราคาตะกร้า; ถ้าไม่มีราคาออเดอร์ใช้ราคาตะกร้าเหมือนเดิม
+  - **เทสต์**: `test_coupon_date_suggestion.py` เพิ่ม `test_record_pos_cart_summary_matches_order_price_not_pre_dc_cart_price` (1659 จับคู่แถวเดิม ไม่สร้างแถว 2790); เทสต์เดิมผ่านทั้งหมด (35 OK)
+  - **gate `jev`**: 0.52 (ต่ำกว่า 0.80) ผู้ใช้สั่งให้แก้ต่อ
+  - **ยังไม่ได้ทำ**: ลบแถว 269 (`PR5-000631`, 2790) ออกจาก `tables/cp_data.xlsx` ยังรอการสำรองไฟล์และการอนุมัติ; ยังไม่ได้ยืนยันว่า `ราคาขาย` เป็นราคาต่อหน่วยที่บิลจริงในทุกช่องทาง (Shopee หักส่วนลดแล้วหรือยัง)
+  - **ยังไม่ได้ทดสอบ**: บน SMCO จริง
+
 ### [ver5.x.x] - 2026-12-12 (ลูกค้าใบกำกับบุคคล/บริษัท: ไม่เข้าหน้าลูกค้าหลังเลือกจากรายการ; เข้าเฉพาะใบกำกับบริษัทที่ชื่อซ้ำ)
 
 - [X] **[เลือกลูกค้าแล้วค้างที่หน้า SMCO :: ลูกค้า]**:
