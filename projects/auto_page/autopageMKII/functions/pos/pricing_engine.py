@@ -1506,13 +1506,17 @@ class POSPricingReconciler:
                                 extracted.append(item)
             return extracted
 
+        dropped_log = []  # log อย่างเดียว: คูปองที่ถูกกรองทิ้งพร้อมเหตุผล (ไม่กระทบค่าที่คืน)
         for s in sub_skus:
             rec_list = cached_records[s]
             seen_in_sku = set()
             cp_list = _extract_coupons(rec_list)
 
             for cp in cp_list:
-                if not isinstance(cp, dict) or cp.get("usedFlag") is True:
+                if not isinstance(cp, dict):
+                    continue
+                if cp.get("usedFlag") is True:
+                    dropped_log.append((str(cp.get("couponCode") or ""), "usedFlag", cp))
                     continue
 
                 code = str(cp.get("couponCode") or "").strip().upper()
@@ -1523,6 +1527,7 @@ class POSPricingReconciler:
                 c_type_en = str(cp.get("couponTypeEn") or "").strip().lower()
                 c_type_th = str(cp.get("couponTypeTh") or "").strip().lower()
                 if code.startswith("IS") or c_type_en == "payment" or c_type_th == "payment":
+                    dropped_log.append((code, "payment", cp))
                     logger.debug(f"[get_aggregated_combo_coupons] Skipping Payment/Installment coupon: {code}")
                     continue
 
@@ -1530,17 +1535,20 @@ class POSPricingReconciler:
                 is_valid_type = (c_type_en in ["topup", "add-on", "addon", ""] or c_type_th in ["topup", "add-on", "addon", ""])
                 is_valid_prefix = code.startswith("CP") or code.startswith("DC")
                 if not (is_valid_prefix and is_valid_type):
+                    dropped_log.append((code, f"prefix/type:{c_type_en}/{c_type_th}", cp))
                     logger.debug(f"[get_aggregated_combo_coupons] Skipping non-CP/DC coupon: {code} (type: {c_type_en}/{c_type_th})")
                     continue
 
                 # ตรวจสอบสาขา / Store จาก Session Context (ถ้ามีระบุใน couponBranchs)
                 # ต้องตรงกับสาขาที่ระบบเปิดการขายอยู่จริง มิเช่นนั้นบนเว็บ POS จะมองไม่เห็นคูปองนี้
                 if not self.is_coupon_branch_and_store_match(cp, ctx):
+                    dropped_log.append((code, "branch/store", cp))
                     logger.debug(f"[get_aggregated_combo_coupons] Skipping coupon {code} due to branch/store mismatch (branch_id={branch_id}, store_id={store_id})")
                     continue
 
                 # ตรวจสอบวันที่สั่งซื้อของลูกค้า (ถ้ามีระบุ) ให้กรองคูปองที่หมดอายุหรือยังไม่ถึงกำหนดออก
                 if order_date and not is_coupon_valid_for_order(cp, order_date):
+                    dropped_log.append((code, f"date:order={order_date}", cp))
                     logger.debug(f"[get_aggregated_combo_coupons] Skipping expired/invalid coupon {code} for order_date {order_date}")
                     continue
 
@@ -1571,6 +1579,17 @@ class POSPricingReconciler:
                 if not item["remark"] and c_desc:
                     item["remark"] = c_desc
                 item["sku_count"] += 1
+
+        if dropped_log:
+            logger.info(
+                f"[get_aggregated_combo_coupons] SKU {sub_skus}: คูปองถูกกรองทิ้ง {len(dropped_log)} รายการ: "
+                + "; ".join(
+                    f"{c}({r}) cash={d.get('couponDetailCash')} disc={d.get('couponDetailDisc')} "
+                    f"desc={d.get('couponDesc')} remark={d.get('couponDetailRemark')} "
+                    f"start={d.get('startDate')} end={d.get('endDate')} type={d.get('couponType')}"
+                    for c, r, d in dropped_log
+                )
+            )
 
         aggregated_details = []
         for code, data in coupon_agg.items():
@@ -3593,7 +3612,8 @@ class POSPricingReconciler:
         order_date: Any = None,
         expected_price: Optional[float] = None,
         sku: Optional[str] = None,
-        actual_price: Optional[float] = None
+        actual_price: Optional[float] = None,
+        exclude_seller_voucher: bool = False
     ) -> Optional[dict]:
         """
         คำนวณหาคูปอง (ตัวเดียว หรือคู่ผสม) จากรายการคูปองที่สแกนได้บนหน้าเว็บ SMCO
@@ -3648,6 +3668,9 @@ class POSPricingReconciler:
             c for c in details
             if c.get("code") and not str(c["code"]).strip().upper().startswith("IS")
         ]
+        # ขั้นที่ 1 ของการแนะนำ: หาเฉพาะ CP/DC โดยตัด Seller Voucher ออก (SV เป็นส่วนลดแยกต่างหาก)
+        if exclude_seller_voucher:
+            all_cp_dc_coupons = [c for c in all_cp_dc_coupons if not is_seller_voucher_desc(c.get("desc", ""))]
         cp_dc_count = len(all_cp_dc_coupons)
 
         valid_details = [c for c in all_cp_dc_coupons if is_coupon_valid(c)]
@@ -5469,10 +5492,30 @@ class POSPricingReconciler:
                         )
 
                         if not sv_ok:
-                            sugg_info = self.find_suggested_cp_for_discount(
-                                seller_voucher, require_seller_voucher=True, order_date=purchased_date, expected_price=expected_price, sku=sku_key,
-                                actual_price=actual_price
-                            )
+                            # ขั้นที่ 1 (SV ไม่พบบน SMCO): หา CP/DC อย่างเดียว โดยไม่สนใจ SV
+                            # ราคาก่อนหัก SV = ราคาเป้าหมาย + SV, ส่วนลดที่ต้องการ = ราคาปัจจุบัน - ราคาก่อนหัก SV
+                            cp_step_found = False
+                            cp_only_info = None
+                            if sv_status == "NOT_FOUND" and actual_price and seller_voucher > 0:
+                                try:
+                                    pre_sv_target = round(float(expected_price) + float(seller_voucher), 2)
+                                    need_disc = round(float(actual_price) - pre_sv_target, 2)
+                                except Exception:
+                                    need_disc = 0.0
+                                if need_disc > 0:
+                                    cp_only_info = self.find_suggested_cp_for_discount(
+                                        need_disc, require_seller_voucher=False, order_date=purchased_date,
+                                        expected_price=pre_sv_target, sku=sku_key, actual_price=actual_price,
+                                        exclude_seller_voucher=True
+                                    )
+                                    cp_step_found = bool(cp_only_info and cp_only_info.get("suggested_code"))
+                            if cp_step_found:
+                                sugg_info = cp_only_info
+                            else:
+                                sugg_info = self.find_suggested_cp_for_discount(
+                                    seller_voucher, require_seller_voucher=True, order_date=purchased_date, expected_price=expected_price, sku=sku_key,
+                                    actual_price=actual_price
+                                )
                             suggested_cp_code = sugg_info["suggested_code"] if sugg_info else ((sv_chosen.get("code") if sv_chosen else ""))
                             if not sugg_info and sv_chosen:
                                 sv_s_date, sv_e_date = get_coupon_start_and_end_dates(sv_chosen)
@@ -5510,10 +5553,15 @@ class POSPricingReconciler:
                             has_entry = len(cp_candidates) > 0
                             self._record_missing_cp_with_dates(sku_key, expected_price, suggested_cp_code, sugg_info, order_date=purchased_date)
 
-                            if sv_status == "NOT_FOUND":
+                            if sv_status == "NOT_FOUND" and cp_step_found:
+                                log_msg = (
+                                    f"❌ มี CP/DC [{suggested_cp_code}] ที่ทำให้ราคาก่อนหัก SV ตรงเป้า แต่ไม่มี Seller Voucher "
+                                    f"({seller_voucher:,.2f} บาท) บน SMCO สำหรับ SKU: {sku_key} -> ยกเลิก/ข้ามออเดอร์ทันที"
+                                )
+                            elif sv_status == "NOT_FOUND":
                                 log_msg = (
                                     f"❌ มี Seller Voucher ({seller_voucher:,.2f} บาท) แต่ไม่พบคูปอง Seller Voucher "
-                                    f"ที่มีมูลค่าส่วนลดตรงกันบน SMCO สำหรับ SKU: {sku_key} -> ยกเลิก/ข้ามออเดอร์ทันที"
+                                    f"ที่มีมูลค่าส่วนลดตรงกันบน SMCO และไม่พบ CP/DC ที่ทำให้ราคาตรงเป้า สำหรับ SKU: {sku_key} -> ยกเลิก/ข้ามออเดอร์ทันที"
                                 )
                             elif sv_status == "UNCONFIGURED":
                                 log_msg = (
