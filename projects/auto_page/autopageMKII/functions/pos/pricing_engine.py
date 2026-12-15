@@ -3234,10 +3234,29 @@ class POSPricingReconciler:
                         order_unit_price = float(str(ord_it.get('ราคาขาย') or 0).replace(',', ''))
                     except Exception:
                         order_unit_price = 0.0
+                    # expected ต่อหน่วย = (ราคาขาย + ส่วนลดจาก Shopee - ส่วนลดผู้ขาย) / จำนวน ตามสูตร OrderFinancials (SSOT)
+                    # sale_price ของ cp_data ต้องเป็น expected นี้ ไม่ใช่ราคาขายหลังหัก Shopee
+                    expected_unit = 0.0
+                    try:
+                        fin = getattr(self.app, 'financials', None)
+                        exp_map = getattr(fin, 'item_expected_prices', None)
+                        if isinstance(exp_map, dict):
+                            expected_unit = float(exp_map.get(str(raw_sku).strip().upper(), 0.0) or 0.0)
+                    except Exception:
+                        expected_unit = 0.0
+                    if expected_unit <= 0 and order_unit_price > 0:
+                        try:
+                            qty_row = float(str(ord_it.get('จำนวน') or 1).replace(',', '')) or 1.0
+                            shp_row = abs(float(str(ord_it.get('ส่วนลดจาก Shopee') or 0).replace(',', '')))
+                            sv_row = abs(float(str(ord_it.get('โค้ดส่วนลดชำระโดยผู้ขาย') or 0).replace(',', '')))
+                            expected_unit = round((order_unit_price + shp_row - sv_row) / qty_row, 2)
+                        except Exception:
+                            expected_unit = 0.0
                     summary_items.append({
                         "sku": raw_sku,
                         "unit_net": act_price,
                         "order_price": order_unit_price,
+                        "expected_price": expected_unit,
                         "coupons": used_cp
                     })
             else:
@@ -3258,7 +3277,7 @@ class POSPricingReconciler:
                 used_cp = str(item.get("coupons", "")).strip() or "NONE"
                 act_price = float(item.get("unit_net", 0.0))
                 # sale_price ของ cp_data ใช้ราคาตามออเดอร์ (ไม่ใช้ราคาตะกร้า POS ที่ยังไม่หัก DC/OC)
-                rec_price = float(item.get("order_price") or 0.0) or act_price
+                rec_price = float(item.get("expected_price") or 0.0) or float(item.get("order_price") or 0.0) or act_price
 
                 # ราคาไม่ถูกต้อง (parse ไม่ได้/เป็น 0) -> ห้ามเขียน record หรือสร้างแถว (กันแถว sale_price=0 ขยะ)
                 if not (act_price > 0):

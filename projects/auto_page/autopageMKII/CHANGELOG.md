@@ -93,6 +93,14 @@
 
 ## 📦 3. ประวัติการแก้ไขแต่ละเวอร์ชัน (Changelog)
 
+### [ver5.x.x] - 2026-12-15 (บันทึก sale_price ใน cp_data เป็น expected ของ SKU ไม่ใช่ราคาขายหลังหัก Shopee)
+- **อาการ**: MNL-002532 ออเดอร์ 261213RB3PJ7M3 ราคาขาย 6710 + ส่วนลด Shopee 190 = expected 6900 แต่ cp_data (แถวที่ 241) บันทึก sale_price = 6710 และ last_actual_price = 6900 ทำให้คู่แถวไม่ตรงกับ expected
+- **สาเหตุ**: `record_pos_cart_summary_to_excel` ใช้ `ราคาขาย` จากไฟล์ออเดอร์เป็น `rec_price` ซึ่งยังไม่บวกส่วนลด Shopee กลับ
+- **แก้**: `rec_price` ใช้ expected ต่อหน่วย = (ราคาขาย + ส่วนลดจาก Shopee - ส่วนลดผู้ขาย) / จำนวน ตามสูตร OrderFinancials โดยดึงจาก `financials.item_expected_prices` ก่อน และถ้าไม่มีจึงคำนวณจากแถวออเดอร์ ถ้าได้ 0 จะถอยไปใช้ราคาขายเดิม
+- **เทสต์**: `tests/test_recorder_expected_sale_price.py` (MNL-002532: 6710 + 190 ต้องจับคู่แถว 6900 ไม่สร้างแถวใหม่)
+- **ยังไม่ได้แก้แถวข้อมูลจริง** (แถว 241 ยัง sale_price 6710) ต้องสำรองไฟล์และอนุมัติก่อน
+- **ยังไม่ได้ทดสอบบน SMCO จริง**
+
 ### [ver5.x.x] - 2026-12-14 (ดู log คูปองที่ถูกกรองทิ้งจาก product master พร้อมเหตุผล; เทสต์การเลือก SV 500 ตามร้านของ CO6-012008)
 - **เหตุผล**: รอบนี้ product master ของ PR5-000660 ลิสต์คูปองประมาณ 14 รายการ แต่ `Merging` เหลือแค่ 2 รายการ จึงไม่รู้ว่าคูปองใดถูกทิ้งและเพราะอะไร
 - **เพิ่ม (log อย่างเดียว)**: `get_aggregated_combo_coupons` บันทึกคูปองที่ถูกกรองทิ้งระดับ info พร้อมเหตุผล (`usedFlag`, `payment`, `prefix/type`, `branch/store`, `date`) และค่า `couponDetailCash`, `couponDetailDisc`, `couponDesc`, `couponDetailRemark`, วันที่, `couponType` ค่าที่คืนและการเลือกคูปองไม่เปลี่ยน
