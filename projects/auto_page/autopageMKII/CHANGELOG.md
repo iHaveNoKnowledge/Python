@@ -93,6 +93,17 @@
 
 ## 📦 3. ประวัติการแก้ไขแต่ละเวอร์ชัน (Changelog)
 
+### [ver5.x.x] - 2026-12-15 (ปุ่มเขียวต้อง verify หน้าท้ายก่อนทุกครั้ง และกดด้วย Selenium เท่านั้น บันทึกยอดก่อนกด)
+- **อาการ**: หน้าท้ายกดปุ่มเขียวได้ทั้งที่ Change ติด − เพราะ Amount ต่ำกว่า POS total
+- **สาเหตุที่พบจากการอ่านโค้ด (ยังไม่ยืนยันจาก log ของเคสนั้น)**: ทางกดซ้ำใน `autopage_MKII_ver5.x.x.py` (Safety Net และกดซ้ำหลังปิด popup) กดปุ่มเขียวโดยไม่ verify และมี JS click fallback
+- **แก้**: เพิ่ม `POSPaymentHandler._click_green_button_verified` เป็นทางเดียวในการกดปุ่มเขียว ทำงานดังนี้ verify หน้าท้ายก่อน (PO, ชื่อ, Amount = เป้า, Change = 0, ปุ่มพร้อม) ถ้าไม่ผ่านจะไม่กด และกดด้วย Selenium `.click()` เท่านั้น ไม่มี JS click fallback
+- **ทางที่เปลี่ยน**: ขั้นกดหลักหลัง verify, กดซ้ำหลัง popup ที่ไม่มีเลขบิล (ทั้งโหมด strict และค่าเดิม), `_verified_green_retry`, Safety Net และกดซ้ำหลังปิด popup ใน main loop
+- **บันทึกก่อนกด** (loguru): `[ยอดก่อนกดปุ่มเขียว]` มี Order, PO, ชื่อลูกค้า, Tracking, Amount (ripCash00), Receive (เป้า), ยอด POS (รวมจาก SKU), Change และผลรวม verify
+- **ไม่ได้เปลี่ยน**: การกด JS ของปุ่มอื่น (ช่องทางชำระ LAZ/Shopee, cnRefFlag, swal confirm, radio เต็มรูปแบบ, ปุ่มย้อนกลับ)
+- **กฎ Lazada (ยืนยันโดยผู้ใช้)**: Lazada ไม่ใช้ค่าขนส่ง `final_price = sum_price - seller_voucher` ถูกต้องแล้ว ไม่ต้องรวม `cus_ship_cost` (ต่างจาก Shopee)
+- **เทสต์**: `tests/test_green_button_verified_click.py` (4 เคส) และ `tests/test_final_page_validator.py` (เคส default mode เปลี่ยนเป็นยืนยันว่าไม่กดโดยไม่ verify)
+- **ยังไม่ได้ทดสอบบน SMCO จริง**
+
 ### [ver5.x.x] - 2026-12-15 (แนะนำ DC/CP ต้องบันทึกที่ราคา expected ของ SKU เสมอ ไม่ทับแถวราคาอื่น)
 - **อาการ**: MNL-002498 ออเดอร์ 261212MM8M6UWD ได้แถว sale_price 3560 (ราคาจริงของออเดอร์) พร้อม suggested_dc_amount 7 ทั้งที่ expected = 3553 ทำให้ suggest ไปอยู่ที่แถวราคาอื่นของ SKU เดียวกัน
 - **สาเหตุ**: `process_price_mismatches` (ตอนบันทึก pattern ลง cp_data) ตั้ง `target_rec_price = cand_net` เมื่อราคาที่คำนวณจาก candidate ต่างจาก expected ค่า cand_net ได้มาจาก actual price เมื่อ base price หาไม่เจอ จึงทำให้แถวถูกบันทึกที่ราคาจริงของออเดอร์

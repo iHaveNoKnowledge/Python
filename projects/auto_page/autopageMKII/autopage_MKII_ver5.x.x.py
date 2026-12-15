@@ -9351,14 +9351,8 @@ class Bot_POS:
                                 f"⚠️ [Safety Net] ค้างหน้าชำระเงินโดยไม่มี popup (รอบที่ {loop_counter}) กำลังลองกดปุ่มเขียว (btnPayment) ซ้ำ...")
                             self.app.update_log(
                                 "⚠️ ตรวจพบว่ายังค้างอยู่หน้าชำระเงิน กำลังลองกดปุ่มชำระเงิน (ปุ่มเขียว) ซ้ำ...")
-                            try:
-                                self.driver.execute_script(
-                                    "arguments[0].scrollIntoView({block: 'center'});", btn_payment)
-                                time.sleep(0.2)
-                                btn_payment.click()
-                            except Exception:
-                                self.driver.execute_script(
-                                    "arguments[0].click();", btn_payment)
+                            # ต้อง verify หน้าท้ายก่อนกดเสมอ และกดด้วย Selenium เท่านั้น (ไม่มี JS click)
+                            self.payment_handler._click_green_button_verified("Safety Net: ค้างหน้าชำระเงินไม่มี popup")
                     except Exception:
                         pass
                 continue
@@ -9452,12 +9446,8 @@ class Bot_POS:
                         try:
                             btn_payment = self.driver.find_element(By.XPATH, """//div[contains(@class, "wrimagecard-green")]/a[@id='btnPayment']""")
                             if btn_payment.is_displayed():
-                                self.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn_payment)
-                                time.sleep(0.2)
-                                try:
-                                    btn_payment.click()
-                                except Exception:
-                                    self.driver.execute_script("arguments[0].click();", btn_payment)
+                                # ต้อง verify หน้าท้ายก่อนกดเสมอ และกดด้วย Selenium เท่านั้น (ไม่มี JS click)
+                                self.payment_handler._click_green_button_verified("กดซ้ำหลังปิด popup (main loop)")
                         except Exception as btn_err:
                             print(f"Error re-clicking green button: {btn_err}")
 
