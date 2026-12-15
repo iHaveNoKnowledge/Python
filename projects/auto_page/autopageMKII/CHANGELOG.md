@@ -93,6 +93,17 @@
 
 ## 📦 3. ประวัติการแก้ไขแต่ละเวอร์ชัน (Changelog)
 
+### [ver5.x.x] - 2026-12-15 (แนะนำ DC/CP ต้องบันทึกที่ราคา expected ของ SKU เสมอ ไม่ทับแถวราคาอื่น)
+- **อาการ**: MNL-002498 ออเดอร์ 261212MM8M6UWD ได้แถว sale_price 3560 (ราคาจริงของออเดอร์) พร้อม suggested_dc_amount 7 ทั้งที่ expected = 3553 ทำให้ suggest ไปอยู่ที่แถวราคาอื่นของ SKU เดียวกัน
+- **สาเหตุ**: `process_price_mismatches` (ตอนบันทึก pattern ลง cp_data) ตั้ง `target_rec_price = cand_net` เมื่อราคาที่คำนวณจาก candidate ต่างจาก expected ค่า cand_net ได้มาจาก actual price เมื่อ base price หาไม่เจอ จึงทำให้แถวถูกบันทึกที่ราคาจริงของออเดอร์
+- **แก้**: บันทึก pattern ที่ `expected_price` เสมอ ตัดการใช้ `cand_net` ออก การจับคู่แถวยังต้องตรงทั้ง SKU และราคา expected (±0.05) เหมือนเดิม ถ้าไม่ตรงก็ไม่แก้แถวที่มีอยู่
+- **เทสต์**: รัน test_coupon_date_suggestion, test_seller_voucher_pricing, test_seller_voucher_two_step_suggestion, test_recorder_expected_sale_price, test_bypass_cp_dc_adjustment, test_bypass_dc_process_mismatch, test_auto_oc_dc_adjustment, test_co6_store_filter_sv ผ่าน 70 ข้อ
+- **DC ของ suggest (payload GAS ใน `record_pos_cart_summary_to_excel`)**: จับคู่แถวด้วย SKU + expected (เดิมใช้ราคาจริง) ตั้ง sale_price/expected_price เป็น expected และถ้าบอทไม่ได้ปรับ DC รอบนี้ DC ของ pattern = ราคาจริง − expected ของออเดอร์นั้น แทนการคัดลอกค่าจากแถวที่ราคาเท่าราคาจริง
+- **บั๊กที่พบระหว่างทำ**: `m_row.get('suggested_dc_amount') or m_row.get('dc_amount')` คืนค่า NaN (truthy) ทำให้ DC ของแถวไม่ถูกใช้ เปลี่ยนเป็นเลือกค่าแรกที่ไม่ว่างจริง ใช้กับ OC ด้วย (suggested_oc_amount ว่างแล้ว oc_amount ของแถวหายไป)
+- **เทสต์**: `tests/test_suggest_dc_actual_minus_expected.py` (2 เคส: ราคาจริง 3560 ได้ DC 7, ราคาจริง 3590 ได้ DC 37)
+- **ยังไม่ได้แก้แถวข้อมูลจริง** (cp_data แถว 3560 ที่มี DC 7 ยังอยู่) ต้องสำรองไฟล์และอนุมัติก่อน
+- **ยังไม่ได้ทดสอบบน SMCO จริง**
+
 ### [ver5.x.x] - 2026-12-15 (บันทึก sale_price ใน cp_data เป็น expected ของ SKU ไม่ใช่ราคาขายหลังหัก Shopee)
 - **อาการ**: MNL-002532 ออเดอร์ 261213RB3PJ7M3 ราคาขาย 6710 + ส่วนลด Shopee 190 = expected 6900 แต่ cp_data (แถวที่ 241) บันทึก sale_price = 6710 และ last_actual_price = 6900 ทำให้คู่แถวไม่ตรงกับ expected
 - **สาเหตุ**: `record_pos_cart_summary_to_excel` ใช้ `ราคาขาย` จากไฟล์ออเดอร์เป็น `rec_price` ซึ่งยังไม่บวกส่วนลด Shopee กลับ

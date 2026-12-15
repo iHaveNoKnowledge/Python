@@ -3524,9 +3524,12 @@ class POSPricingReconciler:
                             )
                             continue
 
-                        # จับคู่เฉพาะ sku + sale_price ≈ act_p (±0.05) — ห้าม fallback จับแถว sku เดียวราคาต่าง
+                        # sale_price ของแถว cp_data ต้องเป็น expected ของ SKU (ไม่ใช่ราคาจริงของออเดอร์)
+                        exp_p = float(it.get('expected_price') or 0.0) or act_p
+
+                        # จับคู่เฉพาะ sku + sale_price ≈ exp_p (±0.05) — ห้าม fallback จับแถว sku เดียวราคาต่าง
                         # (ไม่งั้นค่า cp/oc/suggested_* ของแถวผิดราคาจะถูก prefill ไปสร้างแถวใหม่ใน GAS)
-                        row_m = (df['sku'].astype(str).str.strip().str.upper() == sku_c) & ((df['sale_price'] - act_p).abs() <= 0.05)
+                        row_m = (df['sku'].astype(str).str.strip().str.upper() == sku_c) & ((df['sale_price'] - exp_p).abs() <= 0.05)
                         if row_m.any() and used_c:
                             used_c_clean = str(used_c).strip().upper()
                             row_m_cp = row_m & (
@@ -3565,19 +3568,30 @@ class POSPricingReconciler:
                         if row_m.any():
                             m_row = df.loc[row_m].iloc[0]
                             if not item_oc_fill:
-                                item_oc_fill = str(m_row.get('suggested_oc_amount') or m_row.get('oc_amount') or '').strip()
-                                if item_oc_fill.lower() in ('nan', '<na>', 'none', '-', 'null'):
-                                    item_oc_fill = ""
+                                # เลือกค่าแรกที่ไม่ว่างจริง (NaN เป็น truthy ใน Python จึงใช้ or ตรง ๆ ไม่ได้)
+                                item_oc_fill = ""
+                                for _raw_oc in (m_row.get('suggested_oc_amount'), m_row.get('oc_amount')):
+                                    _s = "" if pd.isna(_raw_oc) else str(_raw_oc).strip()
+                                    if _s and _s.lower() not in ('nan', '<na>', 'none', '-', 'null'):
+                                        item_oc_fill = _s
+                                        break
                             if not item_dc_fill:
-                                item_dc_fill = str(m_row.get('suggested_dc_amount') or m_row.get('dc_amount') or '').strip()
-                                if item_dc_fill.lower() in ('nan', '<na>', 'none', '-', 'null'):
-                                    item_dc_fill = ""
+                                # เลือกค่าแรกที่ไม่ว่างจริง (NaN เป็น truthy ใน Python จึงใช้ or ตรง ๆ ไม่ได้)
+                                item_dc_fill = ""
+                                for _raw_dc in (m_row.get('suggested_dc_amount'), m_row.get('dc_amount')):
+                                    _s = "" if pd.isna(_raw_dc) else str(_raw_dc).strip()
+                                    if _s and _s.lower() not in ('nan', '<na>', 'none', '-', 'null'):
+                                        item_dc_fill = _s
+                                        break
+                                # DC ของ pattern นี้ = ราคาจริง − expected ของออเดอร์นี้ (ไม่คัดลอกค่าของแถวอื่น)
+                                if item_dc_fill and act_p - exp_p > 0.05:
+                                    item_dc_fill = f"{round(act_p - exp_p, 2):g}"
 
                         payload = {
                             "sku": sku_c,
                             "marketplace": current_mp,
-                            "sale_price": act_p,
-                            "expected_price": act_p,
+                            "sale_price": exp_p,
+                            "expected_price": exp_p,
                             "cp_name": existing_cp_val,
                             "usage_start_date": "",
                             "usage_end_date": "",
@@ -3610,7 +3624,7 @@ class POSPricingReconciler:
                         # ตรวจสอบและ sanitize suggested_remark หากราคาที่ระบุใน remark ขัดแย้งกับราคาขายจริง
                         sugg_rem = payload.get('suggested_remark', '')
                         sugg_rem_price = extract_target_price_from_text(sugg_rem)
-                        if sugg_rem_price is not None and abs(sugg_rem_price - act_p) > 1.0:
+                        if sugg_rem_price is not None and abs(sugg_rem_price - exp_p) > 1.0:
                             payload['suggested_remark'] = "-"
                             if row_m.any() and 'suggested_remark' in df.columns:
                                 df.loc[row_m, 'suggested_remark'] = ""
@@ -5968,6 +5982,10 @@ class POSPricingReconciler:
                                 c_cp = str(cand.get("cp_name", "") or "").strip()
                                 c_oc = str(cand.get("oc_amount", "") or "").strip()
                                 c_dc = str(cand.get("dc_amount", "") or "").strip()
+                                # DC ของ pattern ที่มี DC ต้องเท่ากับส่วนต่างของออเดอร์นี้ (ราคาจริง − expected)
+                                # ไม่คัดลอกค่า DC ของแถวอื่นที่ราคาเดียวกัน เพราะออเดอร์ราคาอื่นของ SKU เดียวกันจะได้ DC ผิด
+                                if c_dc and isinstance(actual_price, (int, float)) and float(actual_price) - float(expected_price) > 0.05:
+                                    c_dc = f"{round(float(actual_price) - float(expected_price), 2):g}"
                                 c_src = cand.get("source", "")
                                 cand_sugg_info = sugg_info if (sugg_info and sugg_info.get("suggested_code") == c_cp) else None
                                 cand_rem = cand.get("remark", "")
@@ -5975,11 +5993,9 @@ class POSPricingReconciler:
                                 cand_end = cand.get("end_date") or cand.get("usage_end_date") or cand.get("suggested_usage_end_date")
 
                                 # คำนวณราคาจริงของ Pattern นี้ เพื่อไม่ให้ลงราคา sale_price ผิด (ป้องกัน Bug บันทึกเนียนราคาผิด)
-                                cand_net = calc_candidate_net_price(cand)
+                                # sale_price ของ cp_data ต้องเป็น expected ของ SKU เสมอ (ไม่ใช่ราคาที่คำนวณจาก candidate
+                                # หรือราคาจริงของออเดอร์) มิฉะนั้น suggest จะถูกบันทึกลงแถวราคาอื่นของ SKU เดียวกัน
                                 target_rec_price = float(expected_price)
-                                if cand_net is not None and abs(cand_net - float(expected_price)) > 0.05:
-                                    # หากสูตรนี้คำนวณแล้วได้ราคาต่างจาก expected_price จริง ให้บันทึกตามราคาคำนวณจริงของมัน
-                                    target_rec_price = cand_net
 
                                 resolved_rem, resolved_start, resolved_end = self.resolve_multi_coupon_info(
                                     c_cp,
