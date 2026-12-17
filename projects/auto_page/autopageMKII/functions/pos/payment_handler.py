@@ -616,6 +616,37 @@ class POSPaymentHandler:
         logger.info(f"Order: {self.cus_order} - กดปุ่มเขียวแล้ว ({context})")
         return True
 
+    def dismiss_swal_popup(self) -> str:
+        """ปิด SweetAlert2 popup ที่ค้างหน้าท้าย
+
+        - ถ้ามีปุ่มยืนยัน (swal2-confirm) ที่มองเห็นอยู่ ให้กดปุ่มนั้นก่อน (popup error บางอันมีปุ่มแต่ไม่ยอมปิดด้วยการกด overlay)
+        - ถ้าไม่มีปุ่มที่มองเห็น ค่อยกด overlay ด้วย JS (popup ที่ไม่มีปุ่ม OK ปิดได้ด้วยการกดพื้นหลัง)
+        คืนค่า "button", "overlay" หรือ "none" ตามทางที่ใช้
+        ไม่ใช่ปุ่มเขียว จึงอนุญาตให้ใช้ JS click ได้
+        """
+        try:
+            buttons = self.driver.find_elements(
+                By.XPATH, "//button[contains(@class,'swal2-confirm')]")
+        except Exception:
+            buttons = []
+        for btn in buttons:
+            try:
+                if not btn.is_displayed():
+                    continue
+            except Exception:
+                continue
+            try:
+                btn.click()
+            except Exception:
+                self.driver.execute_script("arguments[0].click();", btn)
+            return "button"
+
+        try:
+            self.driver.execute_script("document.querySelector('.swal2-overlay').click();")
+            return "overlay"
+        except Exception:
+            return "none"
+
     def verify_final_page_elements(
         self,
         expected_po: Optional[str] = None,
@@ -915,14 +946,9 @@ class POSPaymentHandler:
                     else:
                         print("Popup displayed but no invoice number pattern matched yet, dismissing and re-clicking green button...")
                         try:
-                            # 1. คลิกปุ่ม OK/ตกลง เพื่อปิด Popup แจ้งเตือน
-                            confirm_btn = self.driver.find_element(
-                                By.XPATH, "//button[@class='swal2-confirm styled' or contains(@class, 'swal2-confirm')]")
-                            try:
-                                confirm_btn.click()
-                            except Exception:
-                                self.driver.execute_script("arguments[0].click();", confirm_btn)
-                            print("Clicked swal2-confirm button successfully")
+                            # 1. ปิด Popup แจ้งเตือน: ปุ่ม OK ที่มองเห็นก่อน ไม่มีค่อยกด overlay (popup error บางอันไม่มีปุ่ม)
+                            dismissed = self.dismiss_swal_popup()
+                            print(f"Dismissed non-invoice popup via: {dismissed}")
                             time.sleep(0.75)
 
                             # 2. กดปุ่มเขียว (#btnPayment) อีกครั้งเพื่อจบ Order

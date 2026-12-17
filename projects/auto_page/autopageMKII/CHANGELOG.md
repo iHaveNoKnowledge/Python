@@ -93,6 +93,21 @@
 
 ## 📦 3. ประวัติการแก้ไขแต่ละเวอร์ชัน (Changelog)
 
+### [ver5.x.x] - 2026-12-17 (เทสต์กันปุ่มเขียวถูก JS click กลับมา)
+
+- [X] **[Guard: ห้าม JS click ที่ปุ่มเขียวหน้าท้าย]**:
+  - **เหตุผล**: ปุ่มเขียวต้อง verify หน้าท้ายก่อน (Change = 0) ถ้ามีคนเพิ่ม JS click กลับมาอาจกดปุ่มทั้งที่หน้ายังไม่พร้อม (ดูรายการ 2026-12-15)
+  - **เทสต์**: `tests/test_green_button_no_js_click.py` สแกนซอร์สแบบ AST ใน `payment_handler.py` และ `autopage_MKII_ver5.x.x.py`
+    - `_click_green_button_verified` ต้องไม่มี `execute_script` ที่ click
+    - JS click ต้องไม่มี element ของ btnPayment / wrimagecard-green / `btn_payment` เป็นเป้าหมาย (ปุ่ม swal2 OK และ `.swal2-overlay` ยังใช้ได้)
+  - **ตรวจแล้ว**: ผ่านทั้ง 3 โมดูลที่เกี่ยวข้อง (36 เคส) และ fail เมื่อจำลองการใส่ JS click กลับเข้าไปใน `payment_handler.py`
+  - **ไม่ได้เปลี่ยน**: โค้ดกดปุ่มใน flow ราคา/ลูกค้า (`okChagePriceProduct`, `saveCustomerBtn`) ยังใช้ JS click ตามเดิม
+- [X] **[ปิด SweetAlert popup error หลังกดปุ่มเขียว: กดปุ่มยืนยันที่มองเห็นก่อน overlay]**:
+  - **สาเหตุ**: ทาง `POSPaymentHandler.final_popup_handler` (ทางที่ทำงานจริง) ในกรณี popup ที่ไม่มีเลขบิลหา `swal2-confirm` ถ้าไม่เจอจะ error แล้วกดปุ่มเขียวซ้ำทันที โดยไม่ปิด popup ทำให้ popup ที่ไม่มีปุ่ม OK ค้างอยู่
+  - **แก้**: เพิ่ม `POSPaymentHandler.dismiss_swal_popup()` ถ้ามี `swal2-confirm` ที่มองเห็นให้กดปุ่มนั้น ไม่มีค่อยกด overlay (ยัง JS click ได้เพราะเป็นปุ่มของ popup ไม่ใช่ปุ่มเขียว) และเรียกใช้ในกรณี popup ที่ไม่มีเลขบิล
+  - **หมายเหตุ**: `_legacy_final_popup_after_green_btn_handler` ใน `autopage_MKII_ver5.x.x.py` ไม่มีที่เรียก จึงไม่ได้แก้ตรงนั้น
+  - **เทสต์**: `TestDismissSwalPopup` (4 เคส) และ `TestLivePopupHandlerUsesDismissHelper` ใน `tests/test_green_button_no_js_click.py`
+
 ### [ver5.x.x] - 2026-12-15 (ปุ่มเขียวต้อง verify หน้าท้ายก่อนทุกครั้ง และกดด้วย Selenium เท่านั้น บันทึกยอดก่อนกด)
 - **อาการ**: หน้าท้ายกดปุ่มเขียวได้ทั้งที่ Change ติด − เพราะ Amount ต่ำกว่า POS total
 - **สาเหตุที่พบจากการอ่านโค้ด (ยังไม่ยืนยันจาก log ของเคสนั้น)**: ทางกดซ้ำใน `autopage_MKII_ver5.x.x.py` (Safety Net และกดซ้ำหลังปิด popup) กดปุ่มเขียวโดยไม่ verify และมี JS click fallback
