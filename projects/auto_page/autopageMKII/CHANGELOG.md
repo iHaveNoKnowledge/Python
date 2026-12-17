@@ -108,6 +108,14 @@
   - **หมายเหตุ**: `_legacy_final_popup_after_green_btn_handler` ใน `autopage_MKII_ver5.x.x.py` ไม่มีที่เรียก จึงไม่ได้แก้ตรงนั้น
   - **เทสต์**: `TestDismissSwalPopup` (4 เคส) และ `TestLivePopupHandlerUsesDismissHelper` ใน `tests/test_green_button_no_js_click.py`
 
+- [X] **[ไฟล์ Lazada ที่แปลงแล้วถูกตัดสินเป็น SHOPEE]**:
+  - **สาเหตุ**: `define_marketplace` ดูแค่ชื่อคอลัมน์ว่ามีคำว่า shopee/lazada หรือไม่ ตัวแปลง Lazada ใช้ชื่อคอลัมน์แบบ Shopee (`ส่วนลดจาก Shopee`) เพื่อให้ pipeline Shopee อ่านได้ จึงตัดสินเป็น SHOPEE
+  - **แก้**: ตัวแปลงใส่คอลัมน์ marker `marketplace = LAZADA` ในไฟล์ผลลัพธ์ และ `functions/marketplace_detect.py` เช็ค marker ก่อน ถ้าไม่มีจึงใช้ชื่อคอลัมน์แบบเดิม
+  - **ไฟล์ที่แปลงแล้ว**: `group_by_order` ตรวจ marker แล้วอ่านไฟล์ตรง ไม่แปลงซ้ำ (ไม่งั้น group_by_order จะหาคอลัมน์แบบ Lazada ไม่เจอ) และตั้ง `lazada_output_path` เป็นไฟล์นั้น
+  - **ไฟล์ Shopee เดิม**: ไม่มี marker จึงยังได้ SHOPEE เหมือนเดิม
+  - **เทสต์**: `tests/test_marketplace_detect.py` (10 เคส) และชุด Lazada/address/customer name ผ่านทั้งหมด (60 เคส, skip 1)
+  - **ยังไม่ได้ทดสอบ**: ไม่มีไฟล์ Lazada ตัวอย่างใน repo และยังไม่ได้เปิด GUI จริงกับไฟล์ที่แปลงแล้ว
+
 ### [ver5.x.x] - 2026-12-15 (ปุ่มเขียวต้อง verify หน้าท้ายก่อนทุกครั้ง และกดด้วย Selenium เท่านั้น บันทึกยอดก่อนกด)
 - **อาการ**: หน้าท้ายกดปุ่มเขียวได้ทั้งที่ Change ติด − เพราะ Amount ต่ำกว่า POS total
 - **สาเหตุที่พบจากการอ่านโค้ด (ยังไม่ยืนยันจาก log ของเคสนั้น)**: ทางกดซ้ำใน `autopage_MKII_ver5.x.x.py` (Safety Net และกดซ้ำหลังปิด popup) กดปุ่มเขียวโดยไม่ verify และมี JS click fallback

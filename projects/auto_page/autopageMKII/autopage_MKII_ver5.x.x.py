@@ -51,6 +51,8 @@ from functions.lazada_data import (normalize_postcode, is_blank_search_value,
                                    is_complete_tax_address, remember_tax_info,
                                    TAX_INFO_SOURCE_VAT, TAX_INFO_SOURCE_EXCEL)
 from functions.address_resolver import resolve_address_parts
+from functions.marketplace_detect import (detect_marketplace, has_lazada_marker,
+                                          LAZADA_MARKER_COLUMN, LAZADA_MARKER_VALUE)
 from loguru import logger
 from openpyxl import load_workbook
 try:
@@ -1970,21 +1972,9 @@ class MyApp:
         self.report_log.configure(state=DISABLED)
 
     def define_marketplace(self):
-        file_input = self.table_location
-        df = pd.read_excel(file_input)
-        search_words = ['shopee', 'lazada']
-        matches = [
-            word for col in df.columns for word in search_words if word.lower() in col.lower()]
-
-        # # เอา Dataframe มา groupby
-        # if matches[0].lower() == 'lazada':
-        #     self.group_by_order(file_input)
-
-        if all(item == matches[0] for item in matches):
-            return matches[0].upper()
-        else:
-            raise ValueError(
-                "Error: Cannot varify the marketplace from this file, check the file you've imported")
+        # ตัดสินจาก marker LAZADA ก่อน (ไฟล์ที่ตัวแปลง Lazada สร้าง) แล้วค่อยดูชื่อคอลัมน์ ดูที่ functions/marketplace_detect.py
+        df = pd.read_excel(self.table_location)
+        return detect_marketplace(df)
 
     def select_excel(self):
         self.result = "Excel"
@@ -2295,6 +2285,10 @@ class MyApp:
 
     def group_by_order(self, file_input, dtype):
         df = pd.read_excel(file_input, dtype=dtype)
+        # * ไฟล์ที่ตัวแปลงนี้สร้างไว้แล้ว (มี marker LAZADA และชื่อคอลัมน์แบบ Shopee) ไม่ต้องแปลงซ้ำ ใช้อ่านตรงได้เลย
+        if has_lazada_marker(df.columns, lambda c: df[c].tolist()):
+            self.lazada_output_path = file_input
+            return df
         # * รหัสไปรษณีย์ใช้ billingPostCode (จำนวนเต็มครบทุกแถว) แทน billingAddr5
         # * ที่เป็น float และมีค่าว่าง ทำให้ได้ '10330.0' เมื่อแปลงเป็นข้อความ
         if 'billingPostCode' in df.columns:
@@ -2481,6 +2475,8 @@ class MyApp:
 
         print("ตารางใหม่")
         print(result_df)
+        # * marker ให้ define_marketplace รู้ว่าไฟล์นี้เป็น Lazada (ชื่อคอลัมน์เป็นแบบ Shopee เพื่อให้ระบบ Shopee อ่านได้)
+        result_df[LAZADA_MARKER_COLUMN] = LAZADA_MARKER_VALUE
         result_df.to_excel(excel_file_path, index=False,
                            na_rep="", engine="openpyxl")
         print(f"บันทึกไฟล์ผลลัพธ์ Lazada เรียบร้อยที่: {excel_file_path}")
