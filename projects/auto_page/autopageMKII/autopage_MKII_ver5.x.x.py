@@ -28,33 +28,42 @@ from bs4 import BeautifulSoup
 from customtkinter import *
 from dotenv import load_dotenv
 from functions.accel_mode import AccelMode
+from functions.accel_viewer import open_accel_viewer_window
+from functions.address_resolver import resolve_address_parts
 from functions.auto_add_product import AutoAddProduct
 from functions.BaseUrlFinder.BaseUrlFinder import BaseUrlFinder
 from functions.browser_manager import BrowserManager
-from functions.accel_viewer import open_accel_viewer_window
 from functions.cp_pattern_viewer import open_cp_pattern_window
+from functions.customer_name import (build_customer_name,
+                                     customer_code_from_label,
+                                     expected_branch_code,
+                                     is_hq_customer_match,
+                                     plan_customer_record_fix,
+                                     skip_translation_for)
+from functions.lazada_data import (TAX_INFO_SOURCE_EXCEL, TAX_INFO_SOURCE_VAT,
+                                   is_blank_search_value,
+                                   is_complete_tax_address, normalize_postcode,
+                                   remember_tax_info)
+from functions.marketplace_detect import (LAZADA_MARKER_COLUMN,
+                                          LAZADA_MARKER_VALUE,
+                                          detect_marketplace,
+                                          has_lazada_marker)
 from functions.marketplace_scraper import MarketplaceScraper
+from functions.name_translator import translate_name
 from functions.pos.customer_test_handler import CustomerModalTestHandler
 from functions.pos.frontpage.smcoformhandler import SMCOFormHandler
 from functions.pos.payment_handler import POSPaymentHandler
-from functions.pos.pricing_engine import (OrderFinancials, POSPricingReconciler, parse_smart_date, format_cp_excel)
+from functions.pos.pricing_engine import (OrderFinancials,
+                                          POSPricingReconciler,
+                                          format_cp_excel, parse_smart_date)
 from functions.product_manager import ProductManager
 from functions.tracking_manager import TrackingManager
 from functions.utils.crypto import AccountManager
 from functions.utils.helpers import resource_path
 from functions.utils.report_manager import TestReportManager
-from functions.name_translator import translate_name
-from functions.customer_name import (build_customer_name, skip_translation_for, is_hq_customer_match,
-                                     expected_branch_code, plan_customer_record_fix,
-                                     customer_code_from_label)
-from functions.lazada_data import (normalize_postcode, is_blank_search_value,
-                                   is_complete_tax_address, remember_tax_info,
-                                   TAX_INFO_SOURCE_VAT, TAX_INFO_SOURCE_EXCEL)
-from functions.address_resolver import resolve_address_parts
-from functions.marketplace_detect import (detect_marketplace, has_lazada_marker,
-                                          LAZADA_MARKER_COLUMN, LAZADA_MARKER_VALUE)
 from loguru import logger
 from openpyxl import load_workbook
+
 try:
     from pythainlp.tokenize import word_tokenize
     PYTHAINLP_AVAILABLE = True
@@ -83,6 +92,7 @@ try:
     from functions.order_display_manager import OrderDisplayManager
 except ImportError:
     from order_display_manager import OrderDisplayManager
+
 from PIL import Image, ImageTk
 from selenium import webdriver
 from selenium.common.exceptions import (ElementClickInterceptedException,
@@ -931,11 +941,13 @@ class MyApp:
             try:
                 # 2. ถ้า order ที่จะเทสยังไม่ได้โหลดเข้าแอป หรือไม่ตรงกับออเดอร์ปัจจุบัน ให้ค้นหาและโหลดจาก Excel ก่อน
                 curr_order = str(self.cus_order.get()).strip() if hasattr(self, 'cus_order') else ""
-                has_details = bool(getattr(self, 'nondistortedData', None) or (hasattr(self, 'cus_name') and self.cus_name.get().strip()))
+                has_details = bool(getattr(self, 'nondistortedData', None) or (
+                    hasattr(self, 'cus_name') and self.cus_name.get().strip()))
 
                 if curr_order != target_order or not has_details:
                     if getattr(self, 'data_frame', None) is None or self.data_frame.empty:
-                        self.update_log(f"⚠️ กรุณานำเข้าไฟล์ Excel ก่อน เพื่อดึงข้อมูลลูกค้าสำหรับ Order: {target_order}")
+                        self.update_log(
+                            f"⚠️ กรุณานำเข้าไฟล์ Excel ก่อน เพื่อดึงข้อมูลลูกค้าสำหรับ Order: {target_order}")
                         return
 
                     order_col = "หมายเลขคำสั่งซื้อ"
@@ -1297,7 +1309,8 @@ class MyApp:
             self.entry_frame, text=f"Accel File Dir ")
 
         # * >> FileName Display on Button
-        accel_btn_txt = os.path.basename(self._saved_accel_dir) if (hasattr(self, '_saved_accel_dir') and self._saved_accel_dir) else "ยังไม่เลือก Accel File"
+        accel_btn_txt = os.path.basename(self._saved_accel_dir) if (
+            hasattr(self, '_saved_accel_dir') and self._saved_accel_dir) else "ยังไม่เลือก Accel File"
         self.accl_dir_namedisplay_on_btn = CTkButton(
             self.entry_frame,
             text=accel_btn_txt,
@@ -1551,7 +1564,8 @@ class MyApp:
             self.cp_file_frame, text=f"CP Data: ")
         self.display_cp_location_label.grid(row=0, column=0, padx=(5, 0))
 
-        cp_btn_txt = os.path.basename(self.cp_table_location) if (hasattr(self, 'cp_table_location') and self.cp_table_location) else "ยังไม่เลือก CP Data File"
+        cp_btn_txt = os.path.basename(self.cp_table_location) if (
+            hasattr(self, 'cp_table_location') and self.cp_table_location) else "ยังไม่เลือก CP Data File"
         self.display_cp_location_btn = CTkButton(
             self.cp_file_frame, text=cp_btn_txt, command=self.select_cp_excel, fg_color="#969696")
         self.display_cp_location_btn.grid(row=0, column=1, padx=(0, 2))
@@ -1836,7 +1850,7 @@ class MyApp:
         self.result = ""
         # เก็บ self.table_location ไว้ (ไม่ล้าง) เพื่อให้ปุ่ม open ยังเปิดไฟล์ที่โหลดไว้ได้
         self.cus_order.set("")
-        
+
         # ⚠️ [CRITICAL REGRESSION GUARD] ห้ามลบเด็ดขาด!
         # ป้องกันบั๊ก SKU และรายการสินค้าจากออเดอร์ก่อนหน้าค้างในหน่วยความจำ (Case: Order 2609032XS86R91)
         self.items = []
@@ -1953,10 +1967,12 @@ class MyApp:
         btn_frame = CTkFrame(frame, fg_color="transparent")
         btn_frame.grid(row=len(fields), column=0, columnspan=2, pady=(15, 10))
 
-        save_btn = CTkButton(btn_frame, text="บันทึก", command=on_save, width=110, fg_color="#28a745", hover_color="#218838")
+        save_btn = CTkButton(btn_frame, text="บันทึก", command=on_save,
+                             width=110, fg_color="#28a745", hover_color="#218838")
         save_btn.pack(side="left", padx=10)
 
-        cancel_btn = CTkButton(btn_frame, text="ยกเลิก", command=on_cancel, width=110, fg_color="#6c757d", hover_color="#5a6268")
+        cancel_btn = CTkButton(btn_frame, text="ยกเลิก", command=on_cancel,
+                               width=110, fg_color="#6c757d", hover_color="#5a6268")
         cancel_btn.pack(side="left", padx=10)
 
     def update_log(self, update_txt):
@@ -2090,7 +2106,8 @@ class MyApp:
 
         # ตรวจสอบและเตรียม self.cp_df (หากไฟล์เปล่า ให้ initialize เป็น DataFrame เปล่า)
         if getattr(self, 'cp_df', None) is None:
-            self.cp_df = pd.DataFrame(columns=['sku', 'sale_price', 'cp_name', 'usage_start_date', 'usage_end_date', 'oc_amount', 'dc_amount'])
+            self.cp_df = pd.DataFrame(columns=['sku', 'sale_price', 'cp_name',
+                                      'usage_start_date', 'usage_end_date', 'oc_amount', 'dc_amount'])
 
         # ค้นหาคอลัมน์ SKU ที่ตรงกับประเภทไฟล์
         possible_sku_cols = [
@@ -2128,7 +2145,8 @@ class MyApp:
                 qty = 1.0
 
             try:
-                raw_subtotal = row.get('ราคาขายสุทธิ', row.get('ราคาตั้งต้น', row.get('unitPrice', row.get('paidPrice', 0))))
+                raw_subtotal = row.get('ราคาขายสุทธิ', row.get(
+                    'ราคาตั้งต้น', row.get('unitPrice', row.get('paidPrice', 0))))
                 subtotal = float(str(raw_subtotal).replace(',', ''))
             except (ValueError, TypeError):
                 subtotal = 0.0
@@ -2219,7 +2237,8 @@ class MyApp:
                 try:
                     df_excel = pd.read_excel(excel_path)
                 except Exception:
-                    df_excel = pd.DataFrame(columns=['sku', 'sale_price', 'cp_name', 'usage_start_date', 'usage_end_date', 'oc_amount', 'dc_amount'])
+                    df_excel = pd.DataFrame(columns=['sku', 'sale_price', 'cp_name',
+                                            'usage_start_date', 'usage_end_date', 'oc_amount', 'dc_amount'])
 
                 new_rows = []
                 for rec in missing_records:
@@ -2246,12 +2265,17 @@ class MyApp:
 
                 # อัปเดต cp_df ใน memory
                 if 'usage_start_date' in df_combined.columns:
-                    df_combined['usage_start_date'] = pd.to_datetime(df_combined['usage_start_date'], format='mixed', dayfirst=True, errors='coerce')
+                    df_combined['usage_start_date'] = pd.to_datetime(
+                        df_combined['usage_start_date'],
+                        format='mixed', dayfirst=True, errors='coerce')
                 if 'usage_end_date' in df_combined.columns:
-                    df_combined['usage_end_date'] = pd.to_datetime(df_combined['usage_end_date'], format='mixed', dayfirst=True, errors='coerce')
+                    df_combined['usage_end_date'] = pd.to_datetime(
+                        df_combined['usage_end_date'],
+                        format='mixed', dayfirst=True, errors='coerce')
 
                 self.cp_df = df_combined
-                self.update_log(f"💾 เติม SKU และราคาที่ต้องออกลงใน CP_data.xlsx เรียบร้อยแล้ว ({len(missing_records)} รายการ)")
+                self.update_log(
+                    f"💾 เติม SKU และราคาที่ต้องออกลงใน CP_data.xlsx เรียบร้อยแล้ว ({len(missing_records)} รายการ)")
                 print(f"[scan_and_sync_missing_cp_data] Added {len(missing_records)} items to CP_data.xlsx")
             except Exception as err:
                 self.update_log(f"❌ เกิดข้อผิดพลาดในการบันทึก CP Data: {err}")
@@ -2260,11 +2284,11 @@ class MyApp:
             self.update_log("ข้ามการเติม SKU ขาดลงใน CP_data.xlsx")
             print("[scan_and_sync_missing_cp_data] User canceled sync.")
 
-
-
     def open_selected_table_file(self):
         """เปิดไฟล์ตารางข้อมูล โดยหากเป็น Lazada และมีไฟล์ที่แปลงแล้ว จะเปิดไฟล์แปลงใหม่"""
-        if self.marketplace_target.get() == "LAZADA" and getattr(self, 'lazada_output_path', '') and os.path.exists(self.lazada_output_path):
+        if self.marketplace_target.get() == "LAZADA" and getattr(
+                self, 'lazada_output_path', '') and os.path.exists(
+                self.lazada_output_path):
             self.open_file_by_default(self.lazada_output_path)
         else:
             self.open_file_by_default(self.table_location)
@@ -3161,7 +3185,7 @@ class MyApp:
             traceback.print_exc()
             self.update_log(
                 f"🛑 Error [Order: {order}]: ข้อมูลในไฟล์ไม่ถูกต้อง ({err_type}: {err_msg})")
-            
+
             # บันทึกลง Accel file (Processed_Logs / Failed_Orders) หากมีไฟล์ Accel โหลดอยู่
             has_accel = (
                 hasattr(self, 'accel_mode')
@@ -3195,7 +3219,9 @@ class MyApp:
         if order is None or str(order).strip() == "":
             on_complete.set()
             # * หยุด operation เฉพาะเมื่อยังเป็น cycle ปัจจุบัน (กัน thread เก่าฆ่า thread ใหม่)
-            if my_gen == getattr(self, '_cycle_generation', 0) and hasattr(self, 'operation_thread') and self.operation_thread is not None:
+            if my_gen == getattr(
+                    self, '_cycle_generation', 0) and hasattr(
+                    self, 'operation_thread') and self.operation_thread is not None:
                 self.operation_thread.set()
             self.update_log("⚠️ ไม่ได้กรอกเลข Order")
             return
@@ -3268,11 +3294,11 @@ class MyApp:
             print("self.order err?: ", self.order, type(self.order))
 
             if getattr(self, 'data_frame', None) is None or self.data_frame.empty:
-                print(
-                    "Error: data_frame is missing or empty. Please load an Excel file.")
-                self.update_log(
-                    "Error: ไม่พบข้อมูลตาราง กรุณาเลือกไฟล์ Excel และรอโหลดข้อมูลก่อนค้นหาออเดอร์")
-                if my_gen == getattr(self, '_cycle_generation', 0) and hasattr(self, 'operation_thread') and self.operation_thread is not None:
+                print("Error: data_frame is missing or empty. Please load an Excel file.")
+                self.update_log("Error: ไม่พบข้อมูลตาราง กรุณาเลือกไฟล์ Excel และรอโหลดข้อมูลก่อนค้นหาออเดอร์")
+                if my_gen == getattr(
+                        self, '_cycle_generation', 0) and hasattr(
+                        self, 'operation_thread') and self.operation_thread is not None:
                     self.operation_thread.set()
                 raise ValueError("ไม่พบข้อมูลตาราง กรุณาเลือกไฟล์ Excel และรอโหลดข้อมูลก่อนค้นหาออเดอร์")
 
@@ -3335,7 +3361,8 @@ class MyApp:
                     else:
                         grouped[key]['จำนวน'] = int(grouped[key]['จำนวน']) + int(row['จำนวน'])
                         grouped[key]['ราคาขายสุทธิ'] = float(grouped[key]['ราคาขายสุทธิ']) + float(row['ราคาขายสุทธิ'])
-                        grouped[key]['ส่วนลดจาก Shopee'] = float(grouped[key]['ส่วนลดจาก Shopee']) + float(row['ส่วนลดจาก Shopee'])
+                        grouped[key]['ส่วนลดจาก Shopee'] = float(
+                            grouped[key]['ส่วนลดจาก Shopee']) + float(row['ส่วนลดจาก Shopee'])
 
                 self.items: list = list(grouped.values())
 
@@ -3348,8 +3375,10 @@ class MyApp:
                     option = ""
                     if str(row['ชื่อตัวเลือก']) != "nan":
                         option = str(row['ชื่อตัวเลือก'])
-                    self.update_log(f"SKU: {str(row['เลขอ้างอิง SKU (SKU Reference No.)'])} ชื่อสินค้า: {option} {str(row['ชื่อสินค้า'])} ")
-                    self.update_log(f"ราคาขาย: {float(row['ราคาขาย']):,.2f} จำนวน: {int(row['จำนวน'])} ราคาขายสุทธิ: {float(row['ราคาขายสุทธิ']):,.2f} ส่วนลดจาก Shopee: {float(row['ส่วนลดจาก Shopee']):,.2f}")
+                    self.update_log(
+                        f"SKU: {str(row['เลขอ้างอิง SKU (SKU Reference No.)'])} ชื่อสินค้า: {option} {str(row['ชื่อสินค้า'])} ")
+                    self.update_log(
+                        f"ราคาขาย: {float(row['ราคาขาย']):,.2f} จำนวน: {int(row['จำนวน'])} ราคาขายสุทธิ: {float(row['ราคาขายสุทธิ']):,.2f} ส่วนลดจาก Shopee: {float(row['ส่วนลดจาก Shopee']):,.2f}")
 
                 # * update list รายการสินค้า ช่องที่เลียนแบบ mimic list item like an orange theme app ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////
                 self.root.after(0, lambda items=self.items: self.order_display_manager.create_data_rows(items))
@@ -3368,26 +3397,19 @@ class MyApp:
                 self.branch_type = str(self.nondistortedData['ประเภทสาขา'])
                 print("self.branch_type: ", self.branch_type, type(
                     self.branch_type), len(self.branch_type))
-                print("รหัสประจำสาขา= ",
-                      self.data_frame[self.target_row]['รหัสประจำสาขา'].iloc[0])
+                print("รหัสประจำสาขา= ", self.data_frame[self.target_row]['รหัสประจำสาขา'].iloc[0])
                 branch = self.find_branch(
                     str(self.nondistortedData['รหัสประจำสาขา']))
                 self.tax_branch_num.set(branch)
 
                 print("self.data_frame[self.target_row]['หมายเลขประจำตัวผู้เสียภาษี'] กลายเป็น boolจริงเหรอ",
                       self.data_frame[self.target_row]['หมายเลขประจำตัวผู้เสียภาษี'])
-                print(
-                    "self.nondistortedData['หมายเลขประจำตัวผู้เสียภาษี'] พัง")
-                print(bool(pd.isna(
-                    self.data_frame[self.target_row]['หมายเลขประจำตัวผู้เสียภาษี'].iloc[0])))
-                print(
-                    pd.isna(self.data_frame[self.target_row]['หมายเลขประจำตัวผู้เสียภาษี'].iloc[0]))
-                print(
-                    pd.isna(self.data_frame[self.target_row]['หมายเลขประจำตัวผู้เสียภาษี']))
-                print("raw data from DF: ",
-                      self.data_frame[self.target_row]['หมายเลขประจำตัวผู้เสียภาษี'].iloc[0])
-                print("type checking: ", type(
-                    self.data_frame[self.target_row]['หมายเลขประจำตัวผู้เสียภาษี'].iloc[0]))
+                print("self.nondistortedData['หมายเลขประจำตัวผู้เสียภาษี'] พัง")
+                print(bool(pd.isna(self.data_frame[self.target_row]['หมายเลขประจำตัวผู้เสียภาษี'].iloc[0])))
+                print(pd.isna(self.data_frame[self.target_row]['หมายเลขประจำตัวผู้เสียภาษี'].iloc[0]))
+                print(pd.isna(self.data_frame[self.target_row]['หมายเลขประจำตัวผู้เสียภาษี']))
+                print("raw data from DF: ", self.data_frame[self.target_row]['หมายเลขประจำตัวผู้เสียภาษี'].iloc[0])
+                print("type checking: ", type(self.data_frame[self.target_row]['หมายเลขประจำตัวผู้เสียภาษี'].iloc[0]))
 
                 # * ถ้า col ['หมายเลขประจำตัวผู้เสียภาษี'] ไม่ใช่ nan จะเก็บค่าลงใน tax_num_only
                 if self.marketplace_target.get() == 'SHOPEE':
@@ -3459,8 +3481,7 @@ class MyApp:
                     str(self.nondistortedData['อีเมลสำหรับรับใบกำกับภาษี']))
 
                 print("ตรวจหมายเหตุ: ", self.cus_remark)
-                print("ตรวจบันทึก: ", self.order_note,
-                      "type: ", type(self.order_note))
+                print("ตรวจบันทึก: ", self.order_note, "type: ", type(self.order_note))
 
                 # * ดึงบันทึกลูกค้า SHOPEE
                 if self.marketplace_target.get() == 'SHOPEE':
@@ -3667,10 +3688,13 @@ class MyApp:
                 self.show_products(self.items)
 
                 print("จำนวนเงิน", self.f(self.nondistortedData['จำนวนเงินทั้งหมด']))
-                print('สินค้ารวมค่าส่ง: ', self.f(self.nondistortedData['จำนวนเงินทั้งหมด'] + float(self.cus_ship_cost.get())))
+                print(
+                    'สินค้ารวมค่าส่ง: ', self.f(
+                        self.nondistortedData['จำนวนเงินทั้งหมด'] + float(self.cus_ship_cost.get())))
                 self.update_log(f"เวลาที่สั่ง: {self.cus_purchase_time.get()}")
                 self.update_log(f"ค่าขนส่ง: {self.f(self.cus_ship_cost.get())}")
-                self.update_log(f"ราคาที่ต้องยิงทั้งหมด+ค่าส่ง ก่อนหัก seller voucher: {self.f(self.financials.sum_price + self.financials.shipping_cost)}")
+                self.update_log(
+                    f"ราคาที่ต้องยิงทั้งหมด+ค่าส่ง ก่อนหัก seller voucher: {self.f(self.financials.sum_price + self.financials.shipping_cost)}")
                 self.update_log(f"seller voucher (ระดับออเดอร์): {self.f(self.financials.seller_voucher)}")
                 for _sku, _exp in self.financials.item_expected_prices.items():
                     self.update_log(f"expected SKU {_sku}: {self.f(_exp)}")
@@ -3685,7 +3709,8 @@ class MyApp:
                 elif self.marketplace_target.get() == "LAZADA":
                     self.update_log(f"สินค้าเฉยๆ หักseller: {self.f(self.financials.final_billing_price)}")
                     self.update_log(f"---------------------------------")
-                    self.update_log(f"สินค้ารวมค่าส่ง หักseller: {self.f(self.financials.sum_price + self.financials.shipping_cost - self.financials.seller_voucher)}")
+                    self.update_log(
+                        f"สินค้ารวมค่าส่ง หักseller: {self.f(self.financials.sum_price + self.financials.shipping_cost - self.financials.seller_voucher)}")
 
             else:
                 # ⚠️ [CRITICAL REGRESSION GUARD] ห้ามลบเด็ดขาด!
@@ -3695,10 +3720,13 @@ class MyApp:
                 # 3. โยน ValueError เพื่อตัดจ็อบและบันทึกลง Failed_Orders
                 self.items = []
                 self.reset_all_display()
-                if my_gen == getattr(self, '_cycle_generation', 0) and hasattr(self, 'operation_thread') and self.operation_thread is not None:
+                if my_gen == getattr(
+                        self, '_cycle_generation', 0) and hasattr(
+                        self, 'operation_thread') and self.operation_thread is not None:
                     self.operation_thread.set()
 
-                err_msg = f"Order ที่ยิงมา {self.order} ไม่สามารถหาใน Export File ได้ (อาจเกิดจากเลข Order ผิด หรือไฟล์ไม่อัปเดต)"
+                err_msg = f"Order ที่ยิงมา {
+                    self.order}  ไม่สามารถหาใน Export File ได้ (อาจเกิดจากเลข Order ผิด หรือไฟล์ไม่อัปเดต) "
                 print(err_msg)
                 print("ถ้าไฟล์เก่าแนะนำให้ไป Export File มาใหม่ จาก Link ที่ให้ด้านล่าง")
                 print("https://seller.shopee.co.th/portal/sale/shipment?type=toship")
@@ -4464,7 +4492,7 @@ class UserAccount:
         self.id_input.focus()
 
         self.pass_label = CTkLabel(self.subwin_frame, text="SMCO Password",
-            font=CTkFont(family="bazooka", size=9), anchor="w")
+                                   font=CTkFont(family="bazooka", size=9), anchor="w")
         self.pass_label.pack(fill='x', expand=True)
         # self.pass_input = Entry(
         #     self.subwin_frame, textvariable=self.app.user_pw, show="*", validate="key", validatecommand=(self.app.validate_input_variable, '%P'))
@@ -4564,7 +4592,9 @@ class UserAccount:
                     print(self.app.user_id.get())
                     # print(self.app.dev_account)
 
-                accel_dir = getattr(self.app.accel_mode, 'accel_file_dir', None) if hasattr(self.app, 'accel_mode') else None
+                accel_dir = getattr(
+                    self.app.accel_mode, 'accel_file_dir', None) if hasattr(
+                    self.app, 'accel_mode') else None
                 cp_path = getattr(self.app, 'cp_table_location', None)
                 self.app.account_manager.save_session(
                     self.app.user_id.get(),
@@ -4906,9 +4936,12 @@ class Bot_POS:
     def process_price_mismatches(self, verification_result: dict) -> None:
         return self.pricing_reconciler.process_price_mismatches(verification_result)
 
-    def add_missing_cp_to_excel(self, sku_key: str, expected_price: float, suggested_cp: str = "", start_date: Any = None, end_date: Any = None, remark: str = "", **kwargs):
-        return self.pricing_reconciler.add_missing_cp_to_excel(sku_key, expected_price, suggested_cp=suggested_cp, start_date=start_date, end_date=end_date, remark=remark, **kwargs)
-
+    def add_missing_cp_to_excel(
+            self, sku_key: str, expected_price: float, suggested_cp: str = "", start_date: Any = None, end_date: Any = None,
+            remark: str = "", **kwargs):
+        return self.pricing_reconciler.add_missing_cp_to_excel(
+            sku_key, expected_price, suggested_cp=suggested_cp, start_date=start_date, end_date=end_date, remark=remark,
+            **kwargs)
 
     def smco_pos_item_list_srp_bringer(self, sku: str):
         return 0
@@ -4929,7 +4962,8 @@ class Bot_POS:
         checkpoint = getattr(self, 'current_checkpoint', 'เริ่มรัน')
         full_reason = f"{reason} (ด่านที่ติด: {checkpoint})"
         order_val = self.app.cus_order.get() if hasattr(self.app.cus_order, 'get') else str(self.app.cus_order)
-        is_accel = bool(hasattr(self.app, 'is_accel_mode') and self.app.is_accel_mode.get()) or bool(hasattr(self.app, 'is_accel_mode_activated') and self.app.is_accel_mode_activated.get())
+        is_accel = bool(hasattr(self.app, 'is_accel_mode') and self.app.is_accel_mode.get()) or bool(
+            hasattr(self.app, 'is_accel_mode_activated') and self.app.is_accel_mode_activated.get())
         is_auto_inv = bool(hasattr(self.app, 'is_auto_invoice_mode') and self.app.is_auto_invoice_mode.get())
 
         if hasattr(self.app, 'accel_mode'):
@@ -5022,14 +5056,17 @@ class Bot_POS:
                         # ⚠️ [CRITICAL REGRESSION GUARD] ประตูป้องกันชั้นสุดท้าย
                         # ห้ามเริ่มทำงานเปิดบิลเด็ดขาดหาก self.app.items ว่างเปล่า
                         if not getattr(self.app, 'items', None):
-                            logger.error(f"Order: {self.app.order} - self.app.items ว่างเปล่า ไม่สามารถเริ่ม operation ได้")
+                            logger.error(
+                                f"Order: {self.app.order} - self.app.items ว่างเปล่า ไม่สามารถเริ่ม operation ได้")
                             self.app.update_log(f"❌ ไม่พบรายการสินค้าสำหรับ Order: {self.app.order}")
                             self.record_failed_with_checkpoint("ไม่พบรายการสินค้าในคำสั่งซื้อ (items is empty)")
-                            self.app.report_manager.finish_order(self.app.order, overall_status="FAILED", note="items is empty")
+                            self.app.report_manager.finish_order(
+                                self.app.order, overall_status="FAILED", note="items is empty")
                             break
                         with self.driver_lock:
                             if self.operation_thread.is_set() or my_generation != getattr(self, '_active_generation', 0):
-                                logger.info(f"Order: {self.app.order} (gen {my_generation}) aborted before operation_start.")
+                                logger.info(
+                                    f"Order: {self.app.order} (gen {my_generation}) aborted before operation_start.")
                                 break
                             logger.info(f"Order: {self.app.order} Start!!")
                             self.is_test_checkpoint_halt = False
@@ -5046,7 +5083,8 @@ class Bot_POS:
                             # บอทหยุดที่จุดทดสอบหน้าแรก (เช่น Checkpoint 1, 2, 3) ออกจากลูปเพื่อไปทำออเดอร์ถัดไป หรือส่งมอบหน้าจอ
                             break
                         if getattr(self, 'is_forbid', False) or getattr(self, 'is_skip', False):
-                            logger.info(f"Order: {self.app.order} is cancelled or skipped. Finishing order and advancing.")
+                            logger.info(
+                                f"Order: {self.app.order} is cancelled or skipped. Finishing order and advancing.")
                             status = "CANCELLED" if getattr(self, 'is_forbid', False) else "SKIPPED"
                             self.app.report_manager.finish_order(self.app.order, overall_status=status)
                             break
@@ -5055,8 +5093,11 @@ class Bot_POS:
                             payment_success = True
                             if hasattr(self, 'payment_handler') and self.payment_handler:
                                 payment_success = self.payment_handler.process_final_payment()
-                            if getattr(self, 'is_forbid', False) or getattr(self, 'is_skip', False) or not payment_success:
-                                logger.info(f"Order: {self.app.order} payment failed or was skipped. Ending thread cycle.")
+                            if getattr(
+                                    self, 'is_forbid', False) or getattr(
+                                    self, 'is_skip', False) or not payment_success:
+                                logger.info(
+                                    f"Order: {self.app.order} payment failed or was skipped. Ending thread cycle.")
                                 break
                             self.app.report_manager.finish_order(self.app.order, overall_status="SUCCESS")
                             break  # รันสำเร็จ ออกจากลูปเพื่อไปทำออเดอร์ถัดไป
@@ -5066,7 +5107,8 @@ class Bot_POS:
 
                 except OperationCancelledException as cancel_err:
                     print(f"operation_task_thread, Operation cancelled: {cancel_err}")
-                    logger.info(f"Order: {self.app.order} (gen {my_generation}) cancelled cleanly by newer order/stop: {cancel_err}")
+                    logger.info(
+                        f"Order: {self.app.order} (gen {my_generation}) cancelled cleanly by newer order/stop: {cancel_err}")
                     break
 
                 except RefreshRequiredException as err:
@@ -6384,7 +6426,7 @@ class Bot_POS:
             # ⚠️ [EARLY SN PRE-CHECK] ตรวจสอบสต็อก SN ล่วงหน้าก่อนเริ่มทำรายการบน SMCO (ตัดข้ามทันทีหาก SN ไม่พอ)
             if (hasattr(self.app, 'is_auto_invoice_mode') and self.app.is_auto_invoice_mode.get() and
                 hasattr(self.app, 'accel_mode') and hasattr(self.app.accel_mode, 'check_sn_sufficiency') and
-                len(getattr(self.app.accel_mode, 'accel_df_state', [])) > 0):
+                    len(getattr(self.app.accel_mode, 'accel_df_state', [])) > 0):
                 self.app.accel_mode.check_sn_sufficiency(self.app.items, raise_error=True)
 
             ### * SMCO PART ############################################################################
@@ -6463,7 +6505,8 @@ class Bot_POS:
                                     # รอและตรวจสอบว่าสินค้าในตะกร้าถูกล้างหมดแล้วหรือไม่ (รอสูงสุด 1.5 วินาที)
                                     remaining_skus = []
                                     for _ in range(15):
-                                        remaining_items = self.driver.find_elements(By.XPATH, self.ProductManager.XPATH_SKU_TEXTS)
+                                        remaining_items = self.driver.find_elements(
+                                            By.XPATH, self.ProductManager.XPATH_SKU_TEXTS)
                                         remaining_skus = [el.text.strip() for el in remaining_items if el.text.strip()]
                                         if not remaining_skus:
                                             fast_cleared = True
@@ -6798,7 +6841,8 @@ class Bot_POS:
                             else ""
                         )
                         if self.app.marketplace_target.get() == 'SHOPEE':
-                            calc_price = (self.app.sum_price + self.app.cus_ship_cost.get()) - self.app.cus_seller_voucher.get()
+                            calc_price = (self.app.sum_price + self.app.cus_ship_cost.get()
+                                          ) - self.app.cus_seller_voucher.get()
                         else:
                             calc_price = self.app.sum_price - self.app.cus_seller_voucher.get()
                         self.app.final_price = calc_price
@@ -6822,14 +6866,17 @@ class Bot_POS:
 
                         # ตรวจสอบเงื่อนไข Auto-advance: Test Mode + Accel Mode + Auto Invoice Mode
                         is_accel = bool(hasattr(self.app, 'is_accel_mode') and self.app.is_accel_mode.get())
-                        is_auto_inv = bool(hasattr(self.app, 'is_auto_invoice_mode') and self.app.is_auto_invoice_mode.get())
+                        is_auto_inv = bool(hasattr(self.app, 'is_auto_invoice_mode')
+                                           and self.app.is_auto_invoice_mode.get())
                         is_auto_advance = is_accel and is_auto_inv
                         is_test_passed = "TEST_SUCCESS" in test_status
 
                         if is_auto_advance:
                             if is_test_passed:
-                                self.app.update_log("🚀 [Test Mode + Accel] Checkpoint 3 ผ่าน (All OK)! กำลังล้างตะกร้าเพื่อเริ่ม Order ถัดไป...")
-                                logger.info(f"Order: {self.cus_order} - Test Mode Checkpoint 3 passed in Accel+AutoInv mode. Auto-advancing.")
+                                self.app.update_log(
+                                    "🚀 [Test Mode + Accel] Checkpoint 3 ผ่าน (All OK)! กำลังล้างตะกร้าเพื่อเริ่ม Order ถัดไป...")
+                                logger.info(
+                                    f"Order: {self.cus_order} - Test Mode Checkpoint 3 passed in Accel+AutoInv mode. Auto-advancing.")
                                 self.clean_pos_cart()
                                 if hasattr(self.app, 'report_manager'):
                                     self.app.report_manager.finish_order(self.app.order, overall_status="SUCCESS")
@@ -6838,7 +6885,8 @@ class Bot_POS:
                                 self.app.update_log(msg_fail)
                                 logger.error(f"Order: {self.cus_order} - {msg_fail}")
                                 if hasattr(self.app, 'report_manager'):
-                                    self.app.report_manager.finish_order(self.app.order, overall_status="FAILED", note=test_status)
+                                    self.app.report_manager.finish_order(
+                                        self.app.order, overall_status="FAILED", note=test_status)
                                 if hasattr(self.app, 'is_accel_mode_activated'):
                                     self.app.is_accel_mode_activated.set(False)
                                 if hasattr(self.app, 'display_bot_status_label'):
@@ -7289,11 +7337,12 @@ class Bot_POS:
                         save_buttons = self.driver.find_elements(By.XPATH, save_xpath)
                         if not save_buttons:
                             save_buttons = self.driver.find_elements(
-                                By.CSS_SELECTOR, '#customerNewModal button.btn-success, #customerNewModal .modal-footer button.btn-success'
-                            )
+                                By.CSS_SELECTOR,
+                                '#customerNewModal button.btn-success, #customerNewModal .modal-footer button.btn-success')
 
                         if not save_buttons or not save_buttons[0].is_displayed():
-                            print(f"[addCustomer] Save button is not visible or modal already closed (attempt {attempt + 1}/5)")
+                            print(
+                                f"[addCustomer] Save button is not visible or modal already closed (attempt {attempt + 1}/5)")
                             is_functionworking = False
                             break
 
@@ -7328,7 +7377,8 @@ class Bot_POS:
                             is_functionworking = False
                             break
                         else:
-                            print(f"[addCustomer] Save button still visible after click, retrying with JS click (attempt {attempt + 1}/5)...")
+                            print(
+                                f"[addCustomer] Save button still visible after click, retrying with JS click (attempt {attempt + 1}/5)...")
                             try:
                                 self.driver.execute_script("arguments[0].click();", save_btn)
                             except Exception:
@@ -7427,6 +7477,7 @@ class Bot_POS:
 
 
 # *Customer Tax Address Correction--------------------------------------------------------------------------------------------------
+
 
     def get_cookies_from_driver(self):
         cookies = self.driver.get_cookies()
@@ -8075,7 +8126,8 @@ class Bot_POS:
                 address_revise_input.send_keys(self.desired_address)
 
                 # * Telephone
-                tel_to_send = self.app.cus_tel.get().strip() if (self.app.cus_tel.get() and self.app.cus_tel.get().strip().lower() not in ["", "nan", "none"]) else "1"
+                tel_to_send = self.app.cus_tel.get().strip() if (self.app.cus_tel.get(
+                ) and self.app.cus_tel.get().strip().lower() not in ["", "nan", "none"]) else "1"
                 self.driver.find_element(By.XPATH, tel_xpath).clear()
                 self.driver.find_element(By.XPATH, tel_xpath).send_keys(tel_to_send)
 
@@ -8089,7 +8141,8 @@ class Bot_POS:
                 province_value = self.app.cus_province.get().replace("จังหวัด", "")
                 if is_blank_search_value(province_value):
                     # * ค่าว่าง: พิมพ์ว่างแล้วกด ENTER จะได้จังหวัดรายการแรกของ dropdown ข้ามไปเลย
-                    blank_province_msg = f"{self.cus_order}: แก้ไขที่อยู่ (revision): จังหวัดว่าง ข้ามการเลือก dropdown จังหวัด"
+                    blank_province_msg = f"{
+                        self.cus_order}: แก้ไขที่อยู่ (revision): จังหวัดว่าง ข้ามการเลือก dropdown จังหวัด"
                     print(blank_province_msg)
                     logger.warning(blank_province_msg)
                 else:
@@ -8364,7 +8417,13 @@ class Bot_POS:
                         try:
                             item_text = item.text.strip()
                             # ให้ดูว่า ค่า text ของมัน มีค่าไหม ถ้ามีค่าเป็น "CM1 - Domestic Customer" ให้เลือกอันนี้
-                            if item_text and ("CM1 - Domestic Customer" in item_text or "CM1-Domestic Customer" in item_text or ("CM1" in item_text and "Domestic Customer" in item_text)):
+                            if item_text and (
+                                "CM1 - Domestic Customer"
+                                in
+                                item_text
+                                or
+                                "CM1-Domestic Customer"
+                                    in item_text or ("CM1" in item_text and "Domestic Customer" in item_text)):
                                 print(f"edit_cus_info: found target customerClass choice '{item_text}', selecting...")
                                 time.sleep(0.4)
                                 try:
@@ -9161,11 +9220,11 @@ class Bot_POS:
                         )
                     if hasattr(self.app.accel_mode, 'record_completed_order'):
                         self.app.accel_mode.record_completed_order(
-                            order_no, 
-                            tracking= tracking_no, 
-                            bill_no= bill_no, 
-                            status= "Completed (จบกระบวนการ flow เต็ม)",
-                            price= getattr(self.app, 'final_price', ''))
+                            order_no,
+                            tracking=tracking_no,
+                            bill_no=bill_no,
+                            status="Completed (จบกระบวนการ flow เต็ม)",
+                            price=getattr(self.app, 'final_price', ''))
                     self.current_checkpoint = "บันทึกประวัติออเดอร์สำเร็จ (จบกระบวนการ flow เต็ม)"
                     logger.info(
                         f"[SaveOrderDetails] บันทึกลง Excel (ตัด order/SN และบันทึก Completed_Orders) สำเร็จ")
@@ -9370,7 +9429,12 @@ class Bot_POS:
                         try:
                             class_attr = icon.get_attribute("class") or ""
                             style_attr = icon.get_attribute("style") or ""
-                            if "swal2-success" in class_attr and ("animate" in class_attr or icon.is_displayed() or "display: block" in style_attr or "display:block" in style_attr):
+                            if "swal2-success" in class_attr and (
+                                "animate"
+                                in
+                                class_attr
+                                or icon.is_displayed() or "display: block" in style_attr or "display:block" in
+                                    style_attr):
                                 is_success_popup = True
                                 break
                         except Exception:
@@ -9419,7 +9483,8 @@ class Bot_POS:
                                 self.driver.execute_script("document.querySelector('.swal2-overlay').click();")
                             except Exception:
                                 try:
-                                    self.driver.find_element(By.XPATH, "//button[contains(@class, 'swal2-confirm')]").click()
+                                    self.driver.find_element(
+                                        By.XPATH, "//button[contains(@class, 'swal2-confirm')]").click()
                                 except Exception:
                                     pass
                             break
@@ -9433,14 +9498,16 @@ class Bot_POS:
                             self.driver.execute_script("document.querySelector('.swal2-overlay').click();")
                         except Exception:
                             try:
-                                self.driver.find_element(By.XPATH, "//button[contains(@class, 'swal2-confirm')]").click()
+                                self.driver.find_element(
+                                    By.XPATH, "//button[contains(@class, 'swal2-confirm')]").click()
                             except Exception:
                                 pass
                         time.sleep(0.5)
 
                         # กดปุ่มเขียว (btnPayment) ใหม่อีกครั้ง
                         try:
-                            btn_payment = self.driver.find_element(By.XPATH, """//div[contains(@class, "wrimagecard-green")]/a[@id='btnPayment']""")
+                            btn_payment = self.driver.find_element(
+                                By.XPATH, """//div[contains(@class, "wrimagecard-green")]/a[@id='btnPayment']""")
                             if btn_payment.is_displayed():
                                 # ต้อง verify หน้าท้ายก่อนกดเสมอ และกดด้วย Selenium เท่านั้น (ไม่มี JS click)
                                 self.payment_handler._click_green_button_verified("กดซ้ำหลังปิด popup (main loop)")

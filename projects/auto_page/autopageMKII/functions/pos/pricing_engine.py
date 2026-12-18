@@ -576,7 +576,7 @@ def get_coupon_recency_score(code: str, desc: str = "") -> int:
 
 
 
-@dataclass
+@dataclass #decorator ที่จะทำให้ class เป็น dataclass โดยอัตโนมัติ สร้างparameter ได้โดยไม่ต้องเขียน __init__ เอง เพราะมันเอามาจาก type hint ของ field
 class OrderFinancials:
     """
     Single Source of Truth (SSOT) สำหรับการคำนวณราคาและส่วนลดทั้งหมดใน Order
