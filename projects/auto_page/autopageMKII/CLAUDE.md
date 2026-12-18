@@ -45,6 +45,7 @@ python -m unittest discover -s projects/auto_page/autopageMKII/tests -p "test_*.
 - **Selenium `.text` is empty for hidden elements.** On the Payment page the POS rows are `ng-hide`, so `.text` returns `''`. Read with `get_attribute("textContent")` or `ProductManager._read_text()`. `verify_item_qty` already relies on this.
 - **Receive Amt is rewritten on blur.** `calPayment` (`ng-blur`) sets Receive to the POS total. The Change box is then 0 even when POS ≠ target, so Change is never proof that a price matches. See `docs/adr/0001`.
 - **`checklast` gates the Last Discount field.** `searchDate.checklast` is true after `clearScr`/`cancelPayment` and false once a payment type is added (`poscomponentV3.js`). The field is editable only before a payment type is chosen.
+- **Base price comes from the price list active at billing time, not at order time.** `productPrices` in `getProductMasterInfoPOSV3` has several date-ranged entries per SKU, and POS bills at the one active when the bill is issued. `_find_price_in_cache` compares against `datetime.now()`. Coupon validity is still checked against the order date. See `docs/adr/0007`.
 - **Port 8989 is the production bot's Chrome.** Do not drive it from an agent session. Reading the SMCO page source there needed explicit user approval for that one purpose.
 - **Run Thai-output tests with `PYTHONUTF8=1`.** On Windows the default cp1252 stdout raises `UnicodeEncodeError` on Thai text, which looks like a code failure but is not.
 

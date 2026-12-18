@@ -1,16 +1,18 @@
-"""หน้าต่างดูผลการออกบิลจากชีต Processed_Logs ของไฟล์ Accel (อ่านอย่างเดียว)
+"""หน้าต่างดูข้อมูลในไฟล์ Accel (อ่านอย่างเดียว) เลือกชีตได้ทุกชีต
 
 - ไม่เขียนไฟล์ อ่านด้วย pandas เท่านั้น จึงไม่มีความเสี่ยงไฟล์เสียจากหน้านี้
+- ชีตเริ่มต้นคือ Processed_Logs (ถ้ามี) เปลี่ยนชีตได้จากตัวเลือกด้านบน
 - โหลดใหม่อัตโนมัติเมื่อ mtime/ขนาดไฟล์เปลี่ยน (บอทบันทึกใหม่)
 - ค้นหาได้ทุกคอลัมน์ และเรียงลำดับโดยคลิกหัวคอลัมน์
-- ลากเลือกช่องแบบตาราง แล้ว Ctrl+C คัดลอกเป็นข้อความแยกด้วย tab (วางใน Excel แยกช่องได้)
+- ลากเส้นคั่นหัวคอลัมน์เพื่อปรับความกว้างได้ (ค่าเต็มแสดงได้เมื่อขยาย)
+- คลิกเซลล์แล้ว Ctrl+C คัดลอกเฉพาะค่าในเซลล์นั้น (ถ้าแถวนั้นยังถูกเลือกอยู่)
+- Ctrl+Shift+C คัดลอกทั้งแถวที่เลือก เป็นข้อความแยกด้วย tab (วางใน Excel แยกช่องได้)
 - หน้าต่างไม่ใช้ grab_set / topmost เพื่อให้ใช้หน้าหลักได้ตามปกติ
 """
-import bisect
 import os
 import tkinter as tk
 from tkinter import font as tkfont
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 
 import customtkinter as ctk
 import pandas as pd
@@ -18,13 +20,11 @@ import pandas as pd
 SHEET_NAME = "Processed_Logs"
 COLUMNS = ["timestamp", "tracking", "orders", "bill_no", "price",
            "sn", "status", "error_category", "remark"]
-# ความกว้างการแสดงผลต่อคอลัมน์ (จำนวนตัวอักษร) — เฉพาะการแสดงผล ค่าที่ copy เป็นค่าเต็มเสมอ
-DISPLAY_WIDTHS = [19, 16, 14, 14, 10, 30, 14, 18, 30]
 POLL_MS = 1500
+MAX_COL_PX = 420      # ความกว้างเริ่มต้นสูงสุดของคอลัมน์ (ผู้ใช้ลากขยายได้เอง)
+WIDTH_SAMPLE = 300    # จำนวนแถวที่ใช้คำนวณความกว้างเริ่มต้น
 
 BG = "#ffffff"
-HEADER_BG = "#eef2f6"
-SEL_BG = "#cce5ff"
 ERR_FG = "#b00020"
 VK_C = 67  # keycode ของปุ่ม C บน Windows (ใช้ได้กับ layout ไทยด้วย)
 VK_A = 65  # keycode ของปุ่ม A บน Windows
@@ -36,12 +36,32 @@ def _cell(value) -> str:
     return "" if value is None else str(value)
 
 
+def list_sheets(path: str) -> list:
+    """ชื่อชีตทั้งหมดในไฟล์ตามลำดับในไฟล์"""
+    with pd.ExcelFile(path) as xls:
+        return list(xls.sheet_names)
+
+
+def read_sheet(path: str, sheet: str):
+    """อ่านชีตคืน (headers, rows): headers = ชื่อคอลัมน์ (ว่างจะตั้งชื่อ Column N), rows = list[list[str]]
+    ค่าว่างใน Excel เป็น '' (ไม่ใช่ 'nan') และเก็บเลข 0 นำหน้าไว้เป็นข้อความ"""
+    df = pd.read_excel(path, sheet_name=sheet, dtype=str, keep_default_na=False)
+    headers = []
+    for i, c in enumerate(df.columns):
+        name = str(c).strip()
+        # หัวว่างใน Excel pandas ตั้งเป็น "Unnamed: N" ให้แสดงเป็น Column N แทน
+        unnamed = not name or name.startswith("Unnamed: ")
+        headers.append(f"Column {i + 1}" if unnamed else name)
+    rows = [[_cell(v) for v in rec] for rec in df.itertuples(index=False, name=None)]
+    return headers, rows
+
+
 def load_processed_logs(path: str):
     """อ่านชีต Processed_Logs คืน list ของแถว (list[str]) ตามลำดับ COLUMNS
-    คอลัมน์ที่ไม่มีในไฟล์จะเป็นค่าว่าง ค่าว่างใน Excel เป็น '' (ไม่ใช่ 'nan')"""
-    df = pd.read_excel(path, sheet_name=SHEET_NAME, dtype=str, keep_default_na=False)
-    df.columns = [str(c).strip() for c in df.columns]
-    return [[_cell(rec.get(col, "")) for col in COLUMNS] for rec in df.to_dict("records")]
+    คอลัมน์ที่ไม่มีในไฟล์จะเป็นค่าว่าง"""
+    headers, rows = read_sheet(path, SHEET_NAME)
+    idx = [headers.index(c) if c in headers else None for c in COLUMNS]
+    return [[(r[i] if i is not None and i < len(r) else "") for i in idx] for r in rows]
 
 
 def filter_rows(rows, query: str):
@@ -79,18 +99,16 @@ def cells_to_tsv(rows, r0: int, r1: int, c0: int, c1: int) -> str:
         for r in range(r0, r1 + 1))
 
 
-def _display(text: str, width: int) -> str:
-    """ตัดข้อความให้พอดีความกว้างคอลัมน์ (ต้องสั้นกว่า tab stop เสมอ ไม่งั้นคอลัมน์จะเลื่อน)"""
-    text = _tsv_clean(text)
-    limit = max(width - 2, 1)
-    if len(text) <= limit:
-        return text
-    return text[: limit - 1] + "…"
+def default_sheet(sheets) -> str:
+    if SHEET_NAME in sheets:
+        return SHEET_NAME
+    return sheets[0] if sheets else ""
 
 
 # ---------- หน้าต่าง ----------
 
 _window = None  # singleton: เปิดซ้ำจะยกหน้าต่างเดิมขึ้นมา
+_STYLE = "AccelView.Treeview"
 
 
 def _alive(win) -> bool:
@@ -110,6 +128,31 @@ def _save_failed(app) -> bool:
     return bool(getattr(accel, "excel_save_failed", False))
 
 
+def _file_key(path: str):
+    try:
+        st = os.stat(path)
+        return (st.st_mtime, st.st_size)
+    except OSError:
+        return None
+
+
+def _setup_style(win, font, bold):
+    style = ttk.Style(win)
+    style.configure(_STYLE, font=font, rowheight=22, background=BG,
+                    fieldbackground=BG, borderwidth=0)
+    style.configure(f"{_STYLE}.Heading", font=bold, padding=(4, 3))
+    style.map(_STYLE, background=[("selected", "#cce5ff")],
+              foreground=[("selected", "#000000")])
+    return _STYLE
+
+
+def _estimate_width(font, header: str, sample_values) -> int:
+    px = font.measure(header) + 28  # เผื่อที่ลูกศรเรียงลำดับ
+    for v in sample_values:
+        px = max(px, font.measure(v) + 16)
+    return min(px, MAX_COL_PX)
+
+
 def open_accel_viewer_window(app):
     global _window
     if _window is not None and _alive(_window):
@@ -124,30 +167,39 @@ def open_accel_viewer_window(app):
         messagebox.showerror("Accel", f"ไม่พบไฟล์ Accel: {path}")
         return
     try:
-        rows = load_processed_logs(path)
+        sheets = list_sheets(path)
+        sheet = default_sheet(sheets)
+        headers, rows = read_sheet(path, sheet)
     except Exception as e:
-        messagebox.showerror("Accel", f"อ่านชีต {SHEET_NAME} ไม่ได้ (อาจกำลังถูกเขียนหรือเปิดค้าง): {e}")
+        messagebox.showerror("Accel", f"อ่านไฟล์ Accel ไม่ได้ (อาจกำลังถูกเขียนหรือเปิดค้าง): {e}")
         return
 
     win = ctk.CTkToplevel(app.root if hasattr(app, "root") else app)
-    win.title(f"Accel - {SHEET_NAME} (ดูอย่างเดียว)")
     win.geometry("1180x600")
     win.configure(fg_color=BG)
     _window = win
 
     state = {
+        "sheet": sheet,
+        "headers": headers,
         "all_rows": rows,
         "view": [],
         "sort_col": None,
         "asc": True,
-        "anchor": None,
-        "focus": None,
         "mtime_key": None,
-        "offsets": [],   # offsets[view_row] = [(start, end)] ต่อคอลัมน์ ในข้อความของ Text
-        "header_starts": [],
         "status": "",
+        "after_id": None,
+        "cell": None,  # (iid, ลำดับคอลัมน์) ของเซลล์ที่คลิกล่าสุด
     }
-    _remember_mtime(path, state)
+    state["mtime_key"] = _file_key(path)
+
+    top = ctk.CTkFrame(win, fg_color=BG)
+    top.pack(fill="x", padx=10, pady=(6, 0))
+    ctk.CTkLabel(top, text="ชีต:").pack(side="left", padx=(0, 6))
+    sheet_var = tk.StringVar(master=win, value=sheet)
+    sheet_box = ttk.Combobox(top, textvariable=sheet_var, values=sheets,
+                             state="readonly", width=32)
+    sheet_box.pack(side="left")
 
     banner = ctk.CTkLabel(win, text="", text_color=ERR_FG, font=("tahoma", 11, "bold"), anchor="w")
     banner.pack(fill="x", padx=10, pady=(6, 0))
@@ -156,179 +208,149 @@ def open_accel_viewer_window(app):
     search_entry = ctk.CTkEntry(win, textvariable=search_var, placeholder_text="ค้นหาทุกคอลัมน์…")
     search_entry.pack(fill="x", padx=10, pady=6)
 
-    mono = tkfont.Font(family="Consolas", size=10)
+    font = tkfont.Font(family="Consolas", size=10)
     bold = tkfont.Font(family="Consolas", size=10, weight="bold")
-    char_px = mono.measure("0")
-    tab_stops = []
-    total = 0
-    for w in DISPLAY_WIDTHS:
-        total += w
-        tab_stops.append(total * char_px)
+    style_name = _setup_style(win, font, bold)
 
-    body_frame = tk.Frame(win, bg=BG)
-    body_frame.pack(fill="both", expand=True, padx=10)
-    yscroll = tk.Scrollbar(body_frame, orient="vertical")
-    xscroll = tk.Scrollbar(body_frame, orient="horizontal")
-    text = tk.Text(body_frame, font=mono, wrap="none", bg=BG, bd=0, highlightthickness=0,
-                   tabs=tab_stops, cursor="arrow", state="disabled", takefocus=0,
-                   yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
-    yscroll.config(command=text.yview)
-    xscroll.config(command=text.xview)
+    body = tk.Frame(win, bg=BG)
+    body.pack(fill="both", expand=True, padx=10)
+    yscroll = ttk.Scrollbar(body, orient="vertical")
+    xscroll = ttk.Scrollbar(body, orient="horizontal")
+    tree = ttk.Treeview(body, show="headings", selectmode="extended", style=style_name,
+                        yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
+    yscroll.config(command=tree.yview)
+    xscroll.config(command=tree.xview)
     yscroll.pack(side="right", fill="y")
     xscroll.pack(side="bottom", fill="x")
-    text.pack(side="left", fill="both", expand=True)
-    text.tag_configure("hdr", font=bold, background=HEADER_BG)
-    text.tag_configure("sel", background=SEL_BG)
+    tree.pack(side="left", fill="both", expand=True)
 
     footer = ctk.CTkLabel(win, text="", text_color="#444444", font=("tahoma", 10), anchor="w")
     footer.pack(fill="x", padx=10, pady=4)
 
-    def _cell_at(event):
-        """คืน (view_row, col) ของตำแหน่งเมาส์ หรือ None ถ้าไม่ใช่ช่องข้อมูล"""
-        idx = text.index(f"@{event.x},{event.y}")
-        line, ch = (int(p) for p in idx.split("."))
-        row = line - 2
-        if row < 0 or row >= len(state["view"]):
-            return None
-        spans = state["offsets"][row]
-        starts = [s for s, _ in spans]
-        col = bisect.bisect_right(starts, ch) - 1
-        return (row, max(0, min(col, len(COLUMNS) - 1)))
+    def _set_title():
+        win.title(f"Accel - {state['sheet']} (ดูอย่างเดียว)")
 
-    def _header_col_at(event):
-        idx = text.index(f"@{event.x},{event.y}")
-        line, ch = (int(p) for p in idx.split("."))
-        if line != 1:
-            return None
-        # offset จริงของแต่ละหัวคอลัมน์ในบรรทัดที่ 1 (ความยาวหัวไม่เท่ากันจึงคำนวณจากความกว้างไม่ได้)
-        starts = state["header_starts"]
-        return max(0, min(bisect.bisect_right(starts, ch) - 1, len(COLUMNS) - 1))
+    def _ncols():
+        return len(state["headers"])
 
-    def _draw_selection():
-        text.tag_remove("sel", "1.0", "end")
-        a, f = state["anchor"], state["focus"]
-        if a is None or f is None or not state["view"]:
-            return
-        r0, r1 = sorted((a[0], f[0]))
-        c0, c1 = sorted((a[1], f[1]))
-        for r in range(r0, r1 + 1):
-            s = state["offsets"][r][c0][0]
-            e = state["offsets"][r][c1][1]
-            text.tag_add("sel", f"{r + 2}.{s}", f"{r + 2}.{e}")
+    def _configure_columns():
+        """ตั้งคอลัมน์ตามหัวของชีตปัจจุบัน (เรียกเมื่อเปลี่ยนชีตเท่านั้น เพื่อให้ความกว้างที่ผู้ใช้ลากไว้คงอยู่ตอนค้นหา/เรียง)"""
+        ids = [f"c{i}" for i in range(_ncols())]
+        tree.config(columns=ids)
+        sample = [r for r in state["all_rows"][:WIDTH_SAMPLE]]
+        for i, name in enumerate(state["headers"]):
+            col_vals = [r[i] if i < len(r) else "" for r in sample]
+            tree.heading(f"c{i}", text=name, anchor="w",
+                         command=lambda c=i: _on_sort(c))
+            tree.column(f"c{i}", width=_estimate_width(font, name, col_vals),
+                        minwidth=40, stretch=False, anchor="w")
 
     def _render():
         filtered = filter_rows(state["all_rows"], search_var.get())
         if state["sort_col"] is not None:
             filtered = sort_rows(filtered, state["sort_col"], state["asc"])
         state["view"] = filtered
-        state["anchor"] = state["focus"] = None
 
-        header_parts = []
-        for i, name in enumerate(COLUMNS):
+        for i, name in enumerate(state["headers"]):
             label = name
             if state["sort_col"] == i:
                 label += " ▲" if state["asc"] else " ▼"
-            header_parts.append(_display(label, DISPLAY_WIDTHS[i]))
+            tree.heading(f"c{i}", text=label)
 
-        lines = ["\t".join(header_parts)]
-        header_starts, pos = [], 0
-        for part in header_parts:
-            header_starts.append(pos)
-            pos += len(part) + 1  # +1 สำหรับ tab
-        state["header_starts"] = header_starts
-        state["offsets"] = []
+        tree.delete(*tree.get_children())
         for r in filtered:
-            parts = []
-            spans = []
-            pos = 0
-            for i, value in enumerate(r):
-                shown = _display(value, DISPLAY_WIDTHS[i])
-                spans.append((pos, pos + len(shown)))
-                parts.append(shown)
-                pos += len(shown) + 1  # +1 สำหรับ tab
-            state["offsets"].append(spans)
-            lines.append("\t".join(parts))
-        if not filtered:
-            lines.append("ไม่พบข้อมูลที่ค้นหา" if state["all_rows"] else "ไม่มีข้อมูลในชีต")
-
-        text.config(state="normal")
-        text.delete("1.0", "end")
-        text.insert("1.0", "\n".join(lines))
-        text.tag_add("hdr", "1.0", "1.end")
-        text.config(state="disabled")
+            tree.insert("", "end", values=list(r))
 
         banner.configure(text=(
             "⚠ ข้อมูลล่าสุดยังไม่ถูกบันทึกลงไฟล์ (ปิดไฟล์ Accel ใน Excel แล้วระบบจะบันทึกรอบถัดไป)"
             if _save_failed(app) else ""))
+        _update_footer()
+
+    def _update_footer():
         footer.configure(text=(
-            f"แสดง {len(filtered)}/{len(state['all_rows'])} แถว  |  {state['status']}  |  "
+            f"แสดง {len(state['view'])}/{len(state['all_rows'])} แถว  |  {state['status']}  |  "
             f"{os.path.basename(_resolve_path(app))}"))
 
-    def _on_header_click(event):
-        col = _header_col_at(event)
-        if col is None:
-            return "break"
+    def _on_sort(col):
         if state["sort_col"] == col:
             state["asc"] = not state["asc"]
         else:
             state["sort_col"], state["asc"] = col, True
         _render()
+
+    def _switch_sheet(name):
+        try:
+            headers, rows = read_sheet(_resolve_path(app), name)
+        except Exception as e:
+            state["status"] = f"เปิดชีต {name} ไม่ได้ ({e.__class__.__name__})"
+            sheet_var.set(state["sheet"])
+            _update_footer()
+            return
+        state.update(sheet=name, headers=headers, all_rows=rows,
+                     sort_col=None, asc=True, status="")
+        sheet_var.set(name)
+        _set_title()
+        _configure_columns()
+        _render()
+
+    def _on_sheet_selected(_event=None):
+        _switch_sheet(sheet_var.get())
+
+    def _on_click(event):
+        # จำเซลล์ที่คลิก เพื่อให้ Ctrl+C คัดลอกค่าเฉพาะเซลล์นั้น
+        if tree.identify_region(event.x, event.y) != "cell":
+            state["cell"] = None
+            return
+        iid = tree.identify_row(event.y)
+        state["cell"] = None
+        if not iid:
+            return
+        # หาคอลัมน์จากขอบเขตที่วาดจริง (bbox) เพราะ identify_column คลาดเคลื่อนที่รอยต่อคอลัมน์
+        for i in range(_ncols()):
+            box = tree.bbox(iid, f"#{i + 1}")
+            if box and box[0] <= event.x < box[0] + box[2]:
+                state["cell"] = (iid, i)
+                return
+
+    def _copy_cell(n, col):
+        text = cells_to_tsv(state["view"], n, n, col, col)
+        win.clipboard_clear()
+        win.clipboard_append(text)
+        state["status"] = f"คัดลอกเซลล์แล้ว (แถว {n + 1}, คอลัมน์ {col + 1})"
+        _update_footer()
         return "break"
 
-    def _on_press(event):
-        text.focus_set()
-        if _header_col_at(event) is not None:
-            # บรรทัดหัวตาราง: คลิก = เรียง (ต้องจัดการที่นี่ เพราะ "break" จะตัด tag binding)
-            return _on_header_click(event)
-        cell = _cell_at(event)
-        if cell is None:
+    def _copy_selection(_event=None, whole_row=False):
+        items = tree.selection()
+        if not items:
             return "break"
-        state["anchor"] = state["focus"] = cell
-        _draw_selection()
-        return "break"
-
-    def _on_drag(event):
-        cell = _cell_at(event)
-        if cell is not None and state["anchor"] is not None:
-            state["focus"] = cell
-            _draw_selection()
-        return "break"
-
-    def _copy_selection(_event=None):
-        a, f = state["anchor"], state["focus"]
-        if a is None or f is None:
-            return "break"
-        r0, r1 = sorted((a[0], f[0]))
-        c0, c1 = sorted((a[1], f[1]))
-        tsv = cells_to_tsv(state["view"], r0, r1, c0, c1)
+        # ลำดับแถวตามที่แสดงอยู่ในตาราง
+        order = {iid: n for n, iid in enumerate(tree.get_children())}
+        cell = state.get("cell")
+        if not whole_row and cell and cell[0] in items and cell[0] in order \
+                and 0 <= cell[1] < _ncols():
+            return _copy_cell(order[cell[0]], cell[1])
+        idxs = sorted(order[iid] for iid in items)
+        # คัดลอกเฉพาะแถวที่เลือก (ค่าเต็ม) เรียงตามที่แสดงในตาราง
+        tsv = "\n".join(cells_to_tsv(state["view"], n, n, 0, _ncols() - 1) for n in idxs)
         win.clipboard_clear()
         win.clipboard_append(tsv)
-        state["status"] = f"คัดลอกแล้ว {r1 - r0 + 1} แถว × {c1 - c0 + 1} คอลัมน์"
-        footer.configure(text=(
-            f"แสดง {len(state['view'])}/{len(state['all_rows'])} แถว  |  {state['status']}  |  "
-            f"{os.path.basename(_resolve_path(app))}"))
+        state["status"] = f"คัดลอกแล้ว {len(idxs)} แถว"
+        _update_footer()
         return "break"
 
     def _select_all(_event=None):
-        if not state["view"]:
-            return "break"
-        state["anchor"] = (0, 0)
-        state["focus"] = (len(state["view"]) - 1, len(COLUMNS) - 1)
-        _draw_selection()
+        tree.selection_set(tree.get_children())
         return "break"
 
     def _on_key(event):
         # ใช้ keycode แทน keysym เพื่อให้ Ctrl+C / Ctrl+A ทำงานกับ layout ไทยด้วย
         if event.keycode == VK_C:
-            return _copy_selection()
+            shift = bool(event.state & 0x0001)
+            return _copy_selection(whole_row=shift)
         if event.keycode == VK_A:
             return _select_all()
         return None
-
-    text.bind("<Button-1>", _on_press)
-    text.bind("<B1-Motion>", _on_drag)
-    text.bind("<Control-KeyPress>", _on_key)
-    search_var.trace_add("write", lambda *_: _render())
 
     def _reload_if_changed():
         if not win.winfo_exists():
@@ -337,13 +359,17 @@ def open_accel_viewer_window(app):
         key = _file_key(current)
         if key is not None and key != state["mtime_key"]:
             try:
-                state["all_rows"] = load_processed_logs(current)
                 state["mtime_key"] = key
+                headers, rows = read_sheet(current, state["sheet"])
+                state["all_rows"] = rows
+                if headers != state["headers"]:
+                    state["headers"] = headers
+                    _configure_columns()
                 state["status"] = "โหลดข้อมูลใหม่แล้ว"
                 _render()
             except Exception as e:
                 state["status"] = f"อ่านข้อมูลใหม่ไม่ได้ ใช้ข้อมูลเดิม ({e.__class__.__name__})"
-                _render()
+                _update_footer()
         else:
             # อัปเดตแถบเตือนการบันทึกแม้ไฟล์ไม่เปลี่ยน
             banner.configure(text=(
@@ -358,19 +384,14 @@ def open_accel_viewer_window(app):
             win.after_cancel(state["after_id"])
         win.destroy()
 
+    sheet_box.bind("<<ComboboxSelected>>", _on_sheet_selected)
+    tree.bind("<Button-1>", _on_click, add="+")
+    tree.bind("<Control-KeyPress>", _on_key)
+    search_var.trace_add("write", lambda *_: _render())
     win.protocol("WM_DELETE_WINDOW", _close)
+
+    _set_title()
+    _configure_columns()
     _render()
     state["after_id"] = win.after(POLL_MS, _reload_if_changed)
-    text.focus_set()
-
-
-def _file_key(path: str):
-    try:
-        st = os.stat(path)
-        return (st.st_mtime, st.st_size)
-    except OSError:
-        return None
-
-
-def _remember_mtime(path: str, state: dict) -> None:
-    state["mtime_key"] = _file_key(path)
+    tree.focus_set()

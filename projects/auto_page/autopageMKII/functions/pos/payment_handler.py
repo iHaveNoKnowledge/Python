@@ -503,37 +503,7 @@ class POSPaymentHandler:
                                     self.app.update_log(
                                         "✅ ตรวจสอบข้อมูลหน้าท้ายครบถ้วน กำลังกดปุ่มชำระเงิน (ปุ่มเขียว)..."
                                     )
-                                    btn_payment = self.driver.find_element(
-                                        By.XPATH,
-                                        "//div[contains(@class,'wrimagecard')]//a[@id='btnPayment']",
-                                    )
-                                    click_done = False
-                                    for click_attempt in range(1, 4):
-                                        try:
-                                            self.driver.execute_script(
-                                                "arguments[0].scrollIntoView({block: 'center'});",
-                                                btn_payment,
-                                            )
-                                            time.sleep(0.2)
-                                            btn_payment.click()
-                                            print(
-                                                f"Clicked btnPayment successfully (attempt {click_attempt})"
-                                            )
-                                            click_done = True
-                                            break
-                                        except Exception as c_err:
-                                            print(
-                                                f"btnPayment click attempt {click_attempt} failed: {c_err}"
-                                            )
-                                            time.sleep(0.5)
-
-                                    if not click_done:
-                                        print(
-                                            "Standard click failed, falling back to JS click on btnPayment"
-                                        )
-                                        self.driver.execute_script(
-                                            "arguments[0].click();", btn_payment
-                                        )
+                                    self._click_green_button_verified("กดปุ่มเขียวหลังตรวจหน้าท้ายครบ", expected_price=final_price)
                                 else:
                                     failed_fields = [
                                         k
@@ -605,6 +575,77 @@ class POSPaymentHandler:
 
         print("operation_thread is set or autofinal is false, exit final loop")
         return True
+
+    def _click_green_button_verified(self, context: str, expected_price: Optional[float] = None) -> bool:
+        """กดปุ่มเขียว (#btnPayment) ทางเดียวที่อนุญาต: verify หน้าท้ายก่อนเสมอ และกดด้วย Selenium click เท่านั้น
+
+        - ถ้า verify ไม่ผ่าน (PO, ชื่อ, ripCash00 ไม่เท่าเป้า, Change ไม่เป็น 0, ปุ่มไม่พร้อม) จะไม่กด
+        - ไม่มี JS click fallback: ถ้า Selenium click ไม่ได้ ก็ไม่กด และแจ้งผ่าน log/GUI
+        คืน True เมื่อสั่งกดแล้ว, False เมื่อไม่กด
+        """
+        verification = self.verify_final_page_elements(
+            expected_po=self.cus_order,
+            expected_cus_name=None,
+            expected_price=expected_price,
+        )
+        if not verification.get("all_ok", False):
+            failed_fields = [k for k, v in verification.items() if k != "all_ok" and not v.get("ok", False)]
+            label = "ไม่กดปุ่มเขียวซ้ำ" if "ซ้ำ" in context else "ไม่กดปุ่มเขียว"
+            msg = f"⛔ {label} ({context}): หน้าท้ายยังไม่ตรงกับเป้า {failed_fields}"
+            print(msg)
+            self.app.update_log(msg)
+            logger.error(f"Order: {self.cus_order} - {msg}")
+            return False
+
+        try:
+            btn_payment = self.driver.find_element(
+                By.XPATH, "//div[contains(@class,'wrimagecard')]//a[@id='btnPayment']")
+        except Exception:
+            btn_payment = self.driver.find_element(By.XPATH, "//a[@id='btnPayment']")
+        # scrollIntoView ไม่ใช่การกด จึงใช้ได้; การกดจริงต้องเป็น Selenium click เท่านั้น
+        self.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn_payment)
+        time.sleep(0.2)
+        try:
+            btn_payment.click()
+        except Exception as click_err:
+            msg = f"⛔ กดปุ่มเขียว ({context}) ด้วย Selenium ไม่สำเร็จ: {click_err}"
+            print(msg)
+            self.app.update_log(msg)
+            logger.error(f"Order: {self.cus_order} - {msg}")
+            return False
+        logger.info(f"Order: {self.cus_order} - กดปุ่มเขียวแล้ว ({context})")
+        return True
+
+    def dismiss_swal_popup(self) -> str:
+        """ปิด SweetAlert2 popup ที่ค้างหน้าท้าย
+
+        - ถ้ามีปุ่มยืนยัน (swal2-confirm) ที่มองเห็นอยู่ ให้กดปุ่มนั้นก่อน (popup error บางอันมีปุ่มแต่ไม่ยอมปิดด้วยการกด overlay)
+        - ถ้าไม่มีปุ่มที่มองเห็น ค่อยกด overlay ด้วย JS (popup ที่ไม่มีปุ่ม OK ปิดได้ด้วยการกดพื้นหลัง)
+        คืนค่า "button", "overlay" หรือ "none" ตามทางที่ใช้
+        ไม่ใช่ปุ่มเขียว จึงอนุญาตให้ใช้ JS click ได้
+        """
+        try:
+            buttons = self.driver.find_elements(
+                By.XPATH, "//button[contains(@class,'swal2-confirm')]")
+        except Exception:
+            buttons = []
+        for btn in buttons:
+            try:
+                if not btn.is_displayed():
+                    continue
+            except Exception:
+                continue
+            try:
+                btn.click()
+            except Exception:
+                self.driver.execute_script("arguments[0].click();", btn)
+            return "button"
+
+        try:
+            self.driver.execute_script("document.querySelector('.swal2-overlay').click();")
+            return "overlay"
+        except Exception:
+            return "none"
 
     def verify_final_page_elements(
         self,
@@ -743,6 +784,26 @@ class POSPaymentHandler:
 
         results["all_ok"] = all(
             v.get("ok", False) for k, v in results.items() if k != "all_ok"
+        )
+
+        # บันทึกยอดก่อนกดปุ่มเขียว: PO, ชื่อลูกค้า, order, tracking, Amount, ยอด POS, Receive, Change
+        pos_total = None
+        try:
+            pm = getattr(self.bot, 'ProductManager', None)
+            if pm and hasattr(pm, 'verify_item_price'):
+                pos_total = self.pos_total_from_price_rows(pm.verify_item_price())
+        except Exception:
+            pos_total = None
+        try:
+            trk = getattr(getattr(self.bot, 'tracking_manager', None), 'trackings', []) or []
+            tracking_txt = ", ".join(str(t) for t in trk)
+        except Exception:
+            tracking_txt = ""
+        logger.info(
+            f"[ยอดก่อนกดปุ่มเขียว] Order={self.cus_order} | PO={results['po_no'].get('value')} | "
+            f"ชื่อลูกค้า={results['cus_name'].get('value')} | Tracking={tracking_txt} | "
+            f"Amount(ripCash00)={results['cash_price'].get('value')} | Receive(เป้า)={target_price} | "
+            f"ยอด POS={pos_total} | Change={results['balance'].get('value')} | ผ่านทั้งหมด={results['all_ok']}"
         )
 
         status_icon = "✅" if results["all_ok"] else "❌"
@@ -885,14 +946,9 @@ class POSPaymentHandler:
                     else:
                         print("Popup displayed but no invoice number pattern matched yet, dismissing and re-clicking green button...")
                         try:
-                            # 1. คลิกปุ่ม OK/ตกลง เพื่อปิด Popup แจ้งเตือน
-                            confirm_btn = self.driver.find_element(
-                                By.XPATH, "//button[@class='swal2-confirm styled' or contains(@class, 'swal2-confirm')]")
-                            try:
-                                confirm_btn.click()
-                            except Exception:
-                                self.driver.execute_script("arguments[0].click();", confirm_btn)
-                            print("Clicked swal2-confirm button successfully")
+                            # 1. ปิด Popup แจ้งเตือน: ปุ่ม OK ที่มองเห็นก่อน ไม่มีค่อยกด overlay (popup error บางอันไม่มีปุ่ม)
+                            dismissed = self.dismiss_swal_popup()
+                            print(f"Dismissed non-invoice popup via: {dismissed}")
                             time.sleep(0.75)
 
                             # 2. กดปุ่มเขียว (#btnPayment) อีกครั้งเพื่อจบ Order
@@ -900,16 +956,7 @@ class POSPaymentHandler:
                                 # dev: ต้อง verify ก่อนทุกครั้ง ห้ามกดซ้ำแบบไม่ตรวจ (เดิมกดซ้ำโดยไม่ verify -> ripCash00 blur เขียนยอด POS ทับ)
                                 self._verified_green_retry()
                             else:
-                                btn_payment = self.driver.find_element(
-                                    By.XPATH, "//div[contains(@class,'wrimagecard')]//a[@id='btnPayment']")
-                                self.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn_payment)
-                                time.sleep(0.2)
-                                try:
-                                    btn_payment.click()
-                                    print("Re-clicked btnPayment successfully (Standard click)")
-                                except Exception:
-                                    self.driver.execute_script("arguments[0].click();", btn_payment)
-                                    print("Re-clicked btnPayment successfully (JS click)")
+                                self._click_green_button_verified("กดซ้ำหลัง popup ที่ไม่มีเลขบิล")
                             time.sleep(0.5)
                         except Exception as pop_err:
                             print(f"Error handling non-invoice popup or re-clicking green button: {pop_err}")
@@ -960,32 +1007,7 @@ class POSPaymentHandler:
           เมื่อ verify ผ่าน (cash == เป้า และ Change == 0) ยอด POS เท่ากับเป้าอยู่แล้ว การ blur จึงไม่เปลี่ยนค่า
         คืน True เมื่อกดแล้ว, False เมื่อไม่กด
         """
-        verification = self.verify_final_page_elements(
-            expected_po=self.cus_order,
-            expected_cus_name=None,  # ใช้ค่าเดียวกับ default ของ verify (app.cus_name)
-            expected_price=None,     # ใช้ app.final_price
-        )
-        if not verification.get("all_ok", False):
-            failed_fields = [
-                k for k, v in verification.items() if k != "all_ok" and not v.get("ok", False)
-            ]
-            msg = f"⛔ ไม่กดปุ่มเขียวซ้ำ: หน้าท้ายยังไม่ตรงกับเป้า {failed_fields}"
-            print(msg)
-            self.app.update_log(msg)
-            logger.error(f"Order: {self.cus_order} - {msg}")
-            return False
-
-        btn_payment = self.driver.find_element(
-            By.XPATH, "//div[contains(@class,'wrimagecard')]//a[@id='btnPayment']")
-        self.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn_payment)
-        time.sleep(0.2)
-        try:
-            btn_payment.click()
-            print("Re-clicked btnPayment after verification (Standard click)")
-        except Exception:
-            self.driver.execute_script("arguments[0].click();", btn_payment)
-            print("Re-clicked btnPayment after verification (JS click)")
-        return True
+        return self._click_green_button_verified("กดซ้ำหลัง verify (strict)")
 
     def return_to_first_page(self) -> None:
         """

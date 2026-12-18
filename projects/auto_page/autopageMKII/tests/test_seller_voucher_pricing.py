@@ -2,7 +2,7 @@ import datetime
 import os
 import sys
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import ANY, MagicMock
 
 PROJECT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_DIR not in sys.path:
@@ -217,17 +217,19 @@ class TestSellerVoucherPricing(unittest.TestCase):
         fin = OrderFinancials(marketplace="Shopee", items=items, seller_voucher=500.0)
         self.mock_app.items = items
         self.mock_app.financials = fin
-        self.mock_app.cus_purchase_time.get.return_value = "01/09/2026"
+        # วันสั่งซื้ออยู่ในช่วงใช้งานของคูปอง CP2609100001 (10–30 ก.ย. 2026)
+        self.mock_app.cus_purchase_time.get.return_value = "15/09/2026"
 
         # Mock cp_candidates ให้ว่างเปล่า (ไม่พบใน cp_data.xlsx)
         reconciler.find_all_cp_candidates_from_excel = MagicMock(return_value=[])
         reconciler.add_missing_cp_to_excel = MagicMock()
         reconciler.scan_matching_cp_candidates_on_smco = MagicMock()
         reconciler.last_scanned_smco_coupon_details = [
-            {"code": "CP_DEFAULT", "discount": 100.0, "desc": "Default Promo", "is_selected": True},
+            {"code": "CP_DEFAULT", "discount": 100.0, "desc": "Default Promo", "is_selected": False},
             {"code": "CP2609100001", "discount": 500.0, "desc": "Promotion MSI Seller Voucher 10-30 Sep 2026", "is_selected": False},
         ]
-        reconciler.last_preselected_smco_coupons = ["CP_DEFAULT"]
+        # ราคา actual 1000 = ยังไม่มีคูปองใดติดบน POS จึงไม่มี preselected
+        reconciler.last_preselected_smco_coupons = []
 
         verification_result = {
             "price": {
@@ -240,7 +242,8 @@ class TestSellerVoucherPricing(unittest.TestCase):
 
         # บันทึก suggested_cp ที่เป็นคูปอง Seller Voucher พร้อมวันที่ และ remark
         reconciler.add_missing_cp_to_excel.assert_called_once_with(
-            "SKU-SELLER-SINGLE", 500.0, suggested_cp="CP2609100001", start_date=datetime.date(2026, 9, 10), end_date=datetime.date(2026, 9, 30), remark="Promotion MSI Seller Voucher 10-30 Sep 2026"
+            "SKU-SELLER-SINGLE", 500.0, suggested_cp="CP2609100001", start_date=datetime.date(2026, 9, 10), end_date=datetime.date(2026, 9, 30), remark="Promotion MSI Seller Voucher 10-30 Sep 2026",
+            pattern_discount=500.0, coupon_cash="", coupon_disc=""
         )
 
     def test_scan_matching_cp_candidates_filters_seller_voucher(self):
@@ -451,7 +454,7 @@ class TestSellerVoucherPricing(unittest.TestCase):
 
         # ตรวจสอบว่า เรื่องที่ 2 เลือก Campaign CP ต่อ
         reconciler.scan_matching_cp_candidates_on_smco.assert_called_once_with(
-            1, [{"cp_name": "CP-CAMPAIGN-200", "oc_amount": "", "dc_amount": ""}], required_seller_voucher=0.0
+            1, [{"cp_name": "CP-CAMPAIGN-200", "oc_amount": "", "dc_amount": ""}], required_seller_voucher=0.0, order_date=ANY
         )
         reconciler.cp_sonic_blow_process.assert_called_once_with(1, "CP-CAMPAIGN-200")
 

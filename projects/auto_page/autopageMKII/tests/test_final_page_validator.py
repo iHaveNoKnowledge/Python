@@ -664,17 +664,17 @@ class TestGreenButtonRetryGuard(unittest.TestCase):
             self._refused_messages(),
         )
 
-    def test_default_mode_keeps_legacy_blind_retry(self):
-        """ค่าเดิม (strict_green_button=False, ใช้โดยไฟล์ LITE ที่ deploy แล้ว) ยังกดซ้ำโดยไม่ verify เหมือนเดิม
-        เทสต์นี้ยืนยันว่าค่าเริ่มต้นไม่เปลี่ยนพฤติกรรม ไม่ได้แปลว่าพฤติกรรมนี้ถูกต้อง"""
+    def test_default_mode_also_refuses_blind_retry(self):
+        """ทุกทางที่กดปุ่มเขียวต้อง verify ก่อนเสมอ (ไม่ขึ้นกับ strict_green_button)
+        cash 1080 ไม่ตรงเป้า 1081 -> ห้ามกด และไม่มี JS click"""
         els = self._page(cash="1,080.00", balance="0.00")
         handler = POSPaymentHandler(self.mock_bot)
         self.assertFalse(handler.strict_green_button)
 
         handler.final_popup_handler(is_etax=False, operation_obj=self.mock_bot)
 
-        els["btn"].click.assert_called_once()
-
+        els["btn"].click.assert_not_called()
+        self.assertFalse(self._js_clicked())
 
 if __name__ == "__main__":
     unittest.main()

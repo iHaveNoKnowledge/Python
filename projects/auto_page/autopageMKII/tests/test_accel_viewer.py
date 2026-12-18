@@ -118,17 +118,35 @@ class CopyTsvTest(unittest.TestCase):
         self.assertEqual(len(tsv.split("\t")), 2)
 
 
-class DisplayTest(unittest.TestCase):
-    def test_short_text_unchanged(self):
-        self.assertEqual(av._display("abc", 10), "abc")
+class SheetTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.path = os.path.join(self.tmp, "Accel.xlsx")
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Sheet1"
+        ws.append(["Name", "", "Qty"])
+        ws.append(["a", "x", "007"])
+        ws2 = wb.create_sheet(av.SHEET_NAME)
+        ws2.append(_HEADER)
+        ws2.append(["t"] * len(_HEADER))
+        wb.save(self.path)
 
-    def test_long_text_truncated_to_fit_column(self):
-        out = av._display("x" * 50, 10)
-        self.assertLessEqual(len(out), 8)
-        self.assertTrue(out.endswith("…"))
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_display_strips_tabs_and_newlines(self):
-        self.assertEqual(av._display("a\tb\nc", 10), "a b c")
+    def test_lists_all_sheets_in_file_order(self):
+        self.assertEqual(av.list_sheets(self.path), ["Sheet1", av.SHEET_NAME])
+
+    def test_read_any_sheet_uses_its_own_headers(self):
+        headers, rows = av.read_sheet(self.path, "Sheet1")
+        self.assertEqual(headers, ["Name", "Column 2", "Qty"])
+        self.assertEqual(rows, [["a", "x", "007"]])
+
+    def test_default_sheet_prefers_processed_logs(self):
+        self.assertEqual(av.default_sheet(["Sheet1", av.SHEET_NAME]), av.SHEET_NAME)
+        self.assertEqual(av.default_sheet(["Sheet1", "Other"]), "Sheet1")
+        self.assertEqual(av.default_sheet([]), "")
 
 
 if __name__ == "__main__":

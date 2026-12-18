@@ -454,6 +454,25 @@ def is_auto_adjustment(amount_str: Any) -> bool:
     return str(amount_str).strip().lower() == "auto"
 
 
+def has_oc_dc_adjustment(oc_amount: Any, dc_amount: Any) -> bool:
+    """แถวมียอด OC หรือ DC ที่ต้องปรับราคาจริง (ตัวเลข หรือ auto) หรือไม่
+    ใช้ตัดสินว่าแถว bypass (cp_name = NONE ฯลฯ) ยังต้องปรับราคาด้วย OC/DC ของแถวนั้นหรือไม่"""
+    return any(is_valid_adjustment(v) or is_auto_adjustment(v) for v in (oc_amount, dc_amount))
+
+
+# cp_name ที่หมายถึง "ไม่แตะคูปองบน SMCO" (NONE ฯลฯ) ยังปรับ DC/OC ของแถวได้ถ้ามียอด
+BYPASS_CP_MARKERS = ["NONE", "BYPASS", "NO_CP", "NO CP", "PASSTHROUGH"]
+# cp_name = "no" (ตรงตัว ไม่สนตัวพิมพ์) หมายถึง "เอาคูปอง/Auto Top-up ออกทั้งหมดบน SMCO" แล้วไม่ปรับ DC/OC ของแถว
+CLEAR_ALL_CP_MARKER = "NO"
+# token สมมติที่ไม่ตรงกับคูปองใดเลย -> cp_sonic_blow_process จะปลดคูปองที่เลือกอยู่ทั้งหมดและกด OK
+CLEAR_ALL_SENTINEL = "__CLEAR_ALL__"
+
+
+def is_clear_all_cp(cp_name: Any) -> bool:
+    """cp_name ตรงกับค่า 'no' (ไม่สนตัวพิมพ์/ช่องว่างหน้าหลัง) หรือไม่ (ไม่รวม NO_CP / NO CP)"""
+    return str(cp_name or "").strip().upper() == CLEAR_ALL_CP_MARKER
+
+
 def is_seller_voucher_desc(desc: Any) -> bool:
     """ตรวจสอบว่าคำอธิบายคูปองมีข้อความบ่งชี้ว่าเป็น Seller Voucher หรือไม่ (รองรับทั้งไทยและอังกฤษ ยืดหยุ่นต่อช่องว่างและตัวพิมพ์)"""
     if not desc or pd.isna(desc):
@@ -662,6 +681,30 @@ class OrderFinancials:
         else:  # LAZADA
             self.total_cart_price = round(total_cart_items, 2)
             self.final_billing_price = max(0.0, round(self.sum_price - self.seller_voucher, 2))
+
+
+def _write_first_sheet_keep_others(excel_path: str, df: pd.DataFrame) -> None:
+    """เขียน df ลงชีตแรกของไฟล์ cp_data โดยคงชีตอื่นไว้ครบ (เช่น conflict_resolver).
+
+    df.to_excel(path) จะเขียนทับทั้งเล่มเหลือชีตเดียว ทำให้ admin_selection ใน conflict_resolver หายทุกครั้งที่บอทอัปเดต cp_data
+    """
+    try:
+        with pd.ExcelFile(excel_path) as xl:
+            names = list(xl.sheet_names)
+    except Exception:
+        names = []
+    first = names[0] if names else 'Sheet1'
+    others = {}
+    for s in names[1:]:
+        try:
+            others[s] = pd.read_excel(excel_path, sheet_name=s)
+        except Exception as e:
+            logger.warning(f"[_write_first_sheet_keep_others] อ่านชีต {s} ไม่ได้: {e}")
+            raise
+    with pd.ExcelWriter(excel_path, engine='openpyxl') as writer:
+        df.to_excel(writer, sheet_name=first, index=False)
+        for s, sdf in others.items():
+            sdf.to_excel(writer, sheet_name=s, index=False)
 
 
 class POSPricingReconciler:
@@ -947,7 +990,7 @@ class POSPricingReconciler:
 
         if updated_any:
             try:
-                df.to_excel(excel_path, index=False)
+                _write_first_sheet_keep_others(excel_path, df)
                 format_cp_excel(excel_path)
                 if hasattr(self.app, '_cp_last_mtime'):
                     self.app._cp_last_mtime = os.path.getmtime(excel_path)
@@ -1186,12 +1229,6 @@ class POSPricingReconciler:
         4. ดึงจาก actual_price บน POS Cart (+ pre_discount)
         5. Fallback ไปยัง expected_price + target_discount + pre_discount (ถ้ามี)
         """
-        if order_date is None and hasattr(self, 'app') and hasattr(self.app, 'cus_purchase_time') and hasattr(self.app.cus_purchase_time, 'get'):
-            try:
-                order_date = self.app.cus_purchase_time.get()
-            except Exception:
-                order_date = None
-
         if not sku:
             if actual_price is not None and isinstance(actual_price, (int, float)) and actual_price > 0:
                 return round(float(actual_price) + float(pre_discount), 2)
@@ -1249,7 +1286,9 @@ class POSPricingReconciler:
             except Exception:
                 mp_target = ""
 
-            target_dt = parse_smart_datetime(order_date) if order_date else None
+            # POS คิดราคาตาม price list ที่ active ณ ตอนออกบิล ไม่ใช่ตอนลูกค้าสั่ง
+            # (ออเดอร์ 9 ธ.ค. ราคา 7710 หมดอายุ 10 ธ.ค. แต่ POS วันที่ 11 คิด 7560)
+            target_dt = datetime.datetime.now()
             scored_prices = []
 
             def _check_price_item(d: dict):
@@ -1303,22 +1342,15 @@ class POSPricingReconciler:
                 e_dt = parse_smart_datetime(e_raw) or parse_smart_date(e_raw) if e_raw else None
 
                 date_score = 0
-                if target_dt:
-                    if s_dt and e_dt:
-                        if s_dt <= target_dt <= e_dt:
-                            date_score = 3
-                        elif target_dt >= s_dt:
-                            date_score = 1
-                    elif s_dt and target_dt >= s_dt:
-                        date_score = 2
-                    elif not s_dt and not e_dt:
+                if s_dt and e_dt:
+                    if s_dt <= target_dt <= e_dt:
+                        date_score = 3
+                    elif target_dt >= s_dt:
                         date_score = 1
-                else:
-                    now_dt = datetime.datetime.now()
-                    if s_dt and e_dt and s_dt <= now_dt <= e_dt:
-                        date_score = 2
-                    elif s_dt and now_dt >= s_dt:
-                        date_score = 1
+                elif s_dt and target_dt >= s_dt:
+                    date_score = 2
+                elif not s_dt and not e_dt:
+                    date_score = 1
 
                 is_active = 1 if d.get("activeFlag") is True else 0
                 is_approved = 1 if str(d.get("statusNameEn", "")).strip().lower() == "approved" else 0
@@ -1474,13 +1506,17 @@ class POSPricingReconciler:
                                 extracted.append(item)
             return extracted
 
+        dropped_log = []  # log อย่างเดียว: คูปองที่ถูกกรองทิ้งพร้อมเหตุผล (ไม่กระทบค่าที่คืน)
         for s in sub_skus:
             rec_list = cached_records[s]
             seen_in_sku = set()
             cp_list = _extract_coupons(rec_list)
 
             for cp in cp_list:
-                if not isinstance(cp, dict) or cp.get("usedFlag") is True:
+                if not isinstance(cp, dict):
+                    continue
+                if cp.get("usedFlag") is True:
+                    dropped_log.append((str(cp.get("couponCode") or ""), "usedFlag", cp))
                     continue
 
                 code = str(cp.get("couponCode") or "").strip().upper()
@@ -1491,6 +1527,7 @@ class POSPricingReconciler:
                 c_type_en = str(cp.get("couponTypeEn") or "").strip().lower()
                 c_type_th = str(cp.get("couponTypeTh") or "").strip().lower()
                 if code.startswith("IS") or c_type_en == "payment" or c_type_th == "payment":
+                    dropped_log.append((code, "payment", cp))
                     logger.debug(f"[get_aggregated_combo_coupons] Skipping Payment/Installment coupon: {code}")
                     continue
 
@@ -1498,17 +1535,20 @@ class POSPricingReconciler:
                 is_valid_type = (c_type_en in ["topup", "add-on", "addon", ""] or c_type_th in ["topup", "add-on", "addon", ""])
                 is_valid_prefix = code.startswith("CP") or code.startswith("DC")
                 if not (is_valid_prefix and is_valid_type):
+                    dropped_log.append((code, f"prefix/type:{c_type_en}/{c_type_th}", cp))
                     logger.debug(f"[get_aggregated_combo_coupons] Skipping non-CP/DC coupon: {code} (type: {c_type_en}/{c_type_th})")
                     continue
 
                 # ตรวจสอบสาขา / Store จาก Session Context (ถ้ามีระบุใน couponBranchs)
                 # ต้องตรงกับสาขาที่ระบบเปิดการขายอยู่จริง มิเช่นนั้นบนเว็บ POS จะมองไม่เห็นคูปองนี้
                 if not self.is_coupon_branch_and_store_match(cp, ctx):
+                    dropped_log.append((code, "branch/store", cp))
                     logger.debug(f"[get_aggregated_combo_coupons] Skipping coupon {code} due to branch/store mismatch (branch_id={branch_id}, store_id={store_id})")
                     continue
 
                 # ตรวจสอบวันที่สั่งซื้อของลูกค้า (ถ้ามีระบุ) ให้กรองคูปองที่หมดอายุหรือยังไม่ถึงกำหนดออก
                 if order_date and not is_coupon_valid_for_order(cp, order_date):
+                    dropped_log.append((code, f"date:order={order_date}", cp))
                     logger.debug(f"[get_aggregated_combo_coupons] Skipping expired/invalid coupon {code} for order_date {order_date}")
                     continue
 
@@ -1539,6 +1579,17 @@ class POSPricingReconciler:
                 if not item["remark"] and c_desc:
                     item["remark"] = c_desc
                 item["sku_count"] += 1
+
+        if dropped_log:
+            logger.info(
+                f"[get_aggregated_combo_coupons] SKU {sub_skus}: คูปองถูกกรองทิ้ง {len(dropped_log)} รายการ: "
+                + "; ".join(
+                    f"{c}({r}) cash={d.get('couponDetailCash')} disc={d.get('couponDetailDisc')} "
+                    f"desc={d.get('couponDesc')} remark={d.get('couponDetailRemark')} "
+                    f"start={d.get('startDate')} end={d.get('endDate')} type={d.get('couponType')}"
+                    for c, r, d in dropped_log
+                )
+            )
 
         aggregated_details = []
         for code, data in coupon_agg.items():
@@ -1859,24 +1910,32 @@ class POSPricingReconciler:
                 except Exception:
                     pass
             df_conf = loader.load_conflict_resolver_df()
+            diag_base = (f"[Admin Lookup] sku={sku} price={platform_price} "
+                         f"local={getattr(loader, 'local_excel_path', None)} rows={0 if df_conf is None else len(df_conf)}")
             if df_conf is None or df_conf.empty:
+                logger.info(f"{diag_base} -> ไม่มีแถว conflict_resolver ให้อ่าน")
                 return ""
             if 'sku' not in df_conf.columns or 'sale_price' not in df_conf.columns:
+                logger.info(f"{diag_base} -> ไม่มีคอลัมน์ sku/sale_price")
                 return ""
             if 'admin_selection' not in df_conf.columns:
+                logger.info(f"{diag_base} -> ไม่มีคอลัมน์ admin_selection")
                 return ""
             sku_clean = str(sku).strip().upper()
             try:
                 target_price = float(platform_price)
             except Exception:
+                logger.info(f"{diag_base} -> ราคาแปลงเป็นตัวเลขไม่ได้")
                 return ""
             sku_m = (df_conf['sku'].astype(str).str.strip().str.upper() == sku_clean)
             try:
                 price_m = ((pd.to_numeric(df_conf['sale_price'], errors='coerce') - target_price).abs() <= 0.05)
             except Exception:
+                logger.info(f"{diag_base} -> เทียบราคาไม่ได้")
                 return ""
             matched = df_conf[sku_m & price_m]
             if matched.empty:
+                logger.info(f"{diag_base} -> ไม่มีแถว sku+ราคาตรง (sku ในไฟล์={int(sku_m.sum())})")
                 return ""
 
             current_mp = ""
@@ -1906,10 +1965,12 @@ class POSPricingReconciler:
                 tokens = [t.strip().upper() for part in admin_pick.split(',') for t in part.split() if t.strip()]
                 tokens = [t for t in tokens if t and t.lower() not in ('nan', 'none', '-')]
                 if tokens:
+                    logger.info(f"{diag_base} -> ใช้ admin_selection={' '.join(tokens)}")
                     return " ".join(tokens)
+            logger.info(f"{diag_base} -> แถวตรงแต่ admin_selection ว่างหรือสถานะถูกยกเลิก (แถว={len(matched)})")
             return ""
         except Exception as ex:
-            print(f"[Admin Override] Error reading conflict_resolver: {ex}")
+            logger.error(f"[Admin Override] Error reading conflict_resolver: {ex}")
             return ""
 
     def _lookup_oc_dc_for_pattern(self, sku: str, platform_price: float, cp_string: str) -> tuple:
@@ -2273,7 +2334,7 @@ class POSPricingReconciler:
                 new_df = pd.DataFrame([new_row]).reindex(columns=df.columns, fill_value="")
                 df_combined = pd.concat([df, new_df], ignore_index=True)
 
-            df_combined.to_excel(excel_path, index=False)
+            _write_first_sheet_keep_others(excel_path, df_combined)
             format_cp_excel(excel_path)
 
             if os.path.exists(excel_path):
@@ -3168,9 +3229,34 @@ class POSPricingReconciler:
                             act_price = 0.0
                         used_cp = ""
 
+                    # ราคาต่อหน่วยตามไฟล์ออเดอร์ (ใช้บันทึก sale_price ใน cp_data ตามราคาที่ออเดอร์กำหนด)
+                    try:
+                        order_unit_price = float(str(ord_it.get('ราคาขาย') or 0).replace(',', ''))
+                    except Exception:
+                        order_unit_price = 0.0
+                    # expected ต่อหน่วย = (ราคาขาย + ส่วนลดจาก Shopee - ส่วนลดผู้ขาย) / จำนวน ตามสูตร OrderFinancials (SSOT)
+                    # sale_price ของ cp_data ต้องเป็น expected นี้ ไม่ใช่ราคาขายหลังหัก Shopee
+                    expected_unit = 0.0
+                    try:
+                        fin = getattr(self.app, 'financials', None)
+                        exp_map = getattr(fin, 'item_expected_prices', None)
+                        if isinstance(exp_map, dict):
+                            expected_unit = float(exp_map.get(str(raw_sku).strip().upper(), 0.0) or 0.0)
+                    except Exception:
+                        expected_unit = 0.0
+                    if expected_unit <= 0 and order_unit_price > 0:
+                        try:
+                            qty_row = float(str(ord_it.get('จำนวน') or 1).replace(',', '')) or 1.0
+                            shp_row = abs(float(str(ord_it.get('ส่วนลดจาก Shopee') or 0).replace(',', '')))
+                            sv_row = abs(float(str(ord_it.get('โค้ดส่วนลดชำระโดยผู้ขาย') or 0).replace(',', '')))
+                            expected_unit = round((order_unit_price + shp_row - sv_row) / qty_row, 2)
+                        except Exception:
+                            expected_unit = 0.0
                     summary_items.append({
                         "sku": raw_sku,
                         "unit_net": act_price,
+                        "order_price": order_unit_price,
+                        "expected_price": expected_unit,
                         "coupons": used_cp
                     })
             else:
@@ -3190,6 +3276,8 @@ class POSPricingReconciler:
                 sku_clean = str(sku_raw).strip().upper()
                 used_cp = str(item.get("coupons", "")).strip() or "NONE"
                 act_price = float(item.get("unit_net", 0.0))
+                # sale_price ของ cp_data ใช้ราคาตามออเดอร์ (ไม่ใช้ราคาตะกร้า POS ที่ยังไม่หัก DC/OC)
+                rec_price = float(item.get("expected_price") or 0.0) or float(item.get("order_price") or 0.0) or act_price
 
                 # ราคาไม่ถูกต้อง (parse ไม่ได้/เป็น 0) -> ห้ามเขียน record หรือสร้างแถว (กันแถว sale_price=0 ขยะ)
                 if not (act_price > 0):
@@ -3292,7 +3380,7 @@ class POSPricingReconciler:
                 # เหตุผล: แถวใน cp_data คือ "จุดราคา" ของ SKU — ห้ามเขียน last_*/suggested_* ลงแถวราคาอื่น
                 # (เดิมมี fallback จับเฉพาะ sku / ราคาใกล้สุด ทำให้ history ข้ามราคา เช่น บิล 6503 ลงแถว 6453)
                 # หากไม่เจอแถวตรงราคา -> สร้างแถวใหม่ด้านล่าง (ตรงกับพฤติกรรม GAS backend ที่บังคับ price match)
-                sku_price_mask = (df['sku'].astype(str).str.strip().str.upper() == sku_clean) & ((df['sale_price'] - act_price).abs() <= 0.05)
+                sku_price_mask = (df['sku'].astype(str).str.strip().str.upper() == sku_clean) & ((df['sale_price'] - rec_price).abs() <= 0.05)
                 if current_mp and 'marketplace' in df.columns:
                     mp_match_mask = (df['marketplace'].astype(str).str.strip().str.upper() == current_mp)
                     if (sku_price_mask & mp_match_mask).any():
@@ -3350,7 +3438,7 @@ class POSPricingReconciler:
                     new_row = {
                         'sku': sku_raw,
                         'marketplace': current_mp,
-                        'sale_price': act_price,
+                        'sale_price': rec_price,
                         'cp_name': '',
                         'suggested_cp': used_cp if used_cp else '',
                         'usage_start_date': '',
@@ -3375,8 +3463,8 @@ class POSPricingReconciler:
                     new_df = new_df[df.columns]
                     df = pd.concat([df, new_df], ignore_index=True)
 
-            # บันทึกลง Excel
-            df.to_excel(excel_path, index=False)
+            # บันทึกลง Excel (คงชีต conflict_resolver ไว้)
+            _write_first_sheet_keep_others(excel_path, df)
             format_cp_excel(excel_path)
 
             if os.path.exists(excel_path):
@@ -3436,9 +3524,12 @@ class POSPricingReconciler:
                             )
                             continue
 
-                        # จับคู่เฉพาะ sku + sale_price ≈ act_p (±0.05) — ห้าม fallback จับแถว sku เดียวราคาต่าง
+                        # sale_price ของแถว cp_data ต้องเป็น expected ของ SKU (ไม่ใช่ราคาจริงของออเดอร์)
+                        exp_p = float(it.get('expected_price') or 0.0) or act_p
+
+                        # จับคู่เฉพาะ sku + sale_price ≈ exp_p (±0.05) — ห้าม fallback จับแถว sku เดียวราคาต่าง
                         # (ไม่งั้นค่า cp/oc/suggested_* ของแถวผิดราคาจะถูก prefill ไปสร้างแถวใหม่ใน GAS)
-                        row_m = (df['sku'].astype(str).str.strip().str.upper() == sku_c) & ((df['sale_price'] - act_p).abs() <= 0.05)
+                        row_m = (df['sku'].astype(str).str.strip().str.upper() == sku_c) & ((df['sale_price'] - exp_p).abs() <= 0.05)
                         if row_m.any() and used_c:
                             used_c_clean = str(used_c).strip().upper()
                             row_m_cp = row_m & (
@@ -3477,19 +3568,30 @@ class POSPricingReconciler:
                         if row_m.any():
                             m_row = df.loc[row_m].iloc[0]
                             if not item_oc_fill:
-                                item_oc_fill = str(m_row.get('suggested_oc_amount') or m_row.get('oc_amount') or '').strip()
-                                if item_oc_fill.lower() in ('nan', '<na>', 'none', '-', 'null'):
-                                    item_oc_fill = ""
+                                # เลือกค่าแรกที่ไม่ว่างจริง (NaN เป็น truthy ใน Python จึงใช้ or ตรง ๆ ไม่ได้)
+                                item_oc_fill = ""
+                                for _raw_oc in (m_row.get('suggested_oc_amount'), m_row.get('oc_amount')):
+                                    _s = "" if pd.isna(_raw_oc) else str(_raw_oc).strip()
+                                    if _s and _s.lower() not in ('nan', '<na>', 'none', '-', 'null'):
+                                        item_oc_fill = _s
+                                        break
                             if not item_dc_fill:
-                                item_dc_fill = str(m_row.get('suggested_dc_amount') or m_row.get('dc_amount') or '').strip()
-                                if item_dc_fill.lower() in ('nan', '<na>', 'none', '-', 'null'):
-                                    item_dc_fill = ""
+                                # เลือกค่าแรกที่ไม่ว่างจริง (NaN เป็น truthy ใน Python จึงใช้ or ตรง ๆ ไม่ได้)
+                                item_dc_fill = ""
+                                for _raw_dc in (m_row.get('suggested_dc_amount'), m_row.get('dc_amount')):
+                                    _s = "" if pd.isna(_raw_dc) else str(_raw_dc).strip()
+                                    if _s and _s.lower() not in ('nan', '<na>', 'none', '-', 'null'):
+                                        item_dc_fill = _s
+                                        break
+                                # DC ของ pattern นี้ = ราคาจริง − expected ของออเดอร์นี้ (ไม่คัดลอกค่าของแถวอื่น)
+                                if item_dc_fill and act_p - exp_p > 0.05:
+                                    item_dc_fill = f"{round(act_p - exp_p, 2):g}"
 
                         payload = {
                             "sku": sku_c,
                             "marketplace": current_mp,
-                            "sale_price": act_p,
-                            "expected_price": act_p,
+                            "sale_price": exp_p,
+                            "expected_price": exp_p,
                             "cp_name": existing_cp_val,
                             "usage_start_date": "",
                             "usage_end_date": "",
@@ -3522,7 +3624,7 @@ class POSPricingReconciler:
                         # ตรวจสอบและ sanitize suggested_remark หากราคาที่ระบุใน remark ขัดแย้งกับราคาขายจริง
                         sugg_rem = payload.get('suggested_remark', '')
                         sugg_rem_price = extract_target_price_from_text(sugg_rem)
-                        if sugg_rem_price is not None and abs(sugg_rem_price - act_p) > 1.0:
+                        if sugg_rem_price is not None and abs(sugg_rem_price - exp_p) > 1.0:
                             payload['suggested_remark'] = "-"
                             if row_m.any() and 'suggested_remark' in df.columns:
                                 df.loc[row_m, 'suggested_remark'] = ""
@@ -3543,7 +3645,8 @@ class POSPricingReconciler:
         order_date: Any = None,
         expected_price: Optional[float] = None,
         sku: Optional[str] = None,
-        actual_price: Optional[float] = None
+        actual_price: Optional[float] = None,
+        exclude_seller_voucher: bool = False
     ) -> Optional[dict]:
         """
         คำนวณหาคูปอง (ตัวเดียว หรือคู่ผสม) จากรายการคูปองที่สแกนได้บนหน้าเว็บ SMCO
@@ -3598,6 +3701,9 @@ class POSPricingReconciler:
             c for c in details
             if c.get("code") and not str(c["code"]).strip().upper().startswith("IS")
         ]
+        # ขั้นที่ 1 ของการแนะนำ: หาเฉพาะ CP/DC โดยตัด Seller Voucher ออก (SV เป็นส่วนลดแยกต่างหาก)
+        if exclude_seller_voucher:
+            all_cp_dc_coupons = [c for c in all_cp_dc_coupons if not is_seller_voucher_desc(c.get("desc", ""))]
         cp_dc_count = len(all_cp_dc_coupons)
 
         valid_details = [c for c in all_cp_dc_coupons if is_coupon_valid(c)]
@@ -4467,6 +4573,35 @@ class POSPricingReconciler:
             print(f"[get_existing_panel_coupons] Error: {e}")
         return found_codes
 
+    def get_product_coupon_flags(self, sku: str) -> list:
+        """อ่านอย่างเดียว: ค่า couponType/basicFlag/conditionFlag ของทุกคูปองใน productCouponDetail จาก Response ที่แคชไว้ของ SKU นั้น (ใช้สำหรับดูค่าจริงใน log)"""
+        out = []
+        cache = getattr(self, '_product_master_cache', None) or {}
+        keys = {str(sku).strip().upper()}
+        try:
+            keys.add(str(self.sku_formater(str(sku))).strip().upper())
+        except Exception:
+            pass
+        seen = set()
+        for k in keys:
+            for rec in (cache.get(k) or []):
+                if not isinstance(rec, dict):
+                    continue
+                for cp_it in rec.get("productCouponDetail") or rec.get("coupons") or []:
+                    if not isinstance(cp_it, dict):
+                        continue
+                    code = str(cp_it.get("couponCode") or cp_it.get("code") or "").strip().upper()
+                    if not code or code in seen:
+                        continue
+                    seen.add(code)
+                    out.append({
+                        "code": code,
+                        "couponType": cp_it.get("couponType"),
+                        "basicFlag": cp_it.get("basicFlag"),
+                        "conditionFlag": cp_it.get("conditionFlag"),
+                    })
+        return out
+
     def scan_matching_cp_candidates_on_smco(self, item_no: int, cp_candidates: list, required_seller_voucher: float = 0.0, order_date: Any = None) -> list:
         """
         สแกนดูคูปองทั้งหมดบนหน้าต่าง Modal ของ SMCO แล้วจับคู่กับ cp_candidates
@@ -4852,6 +4987,13 @@ class POSPricingReconciler:
 
             self.last_preselected_smco_coupons = preselected
 
+            # [ตรวจสอบ] บันทึกค่า couponType/basicFlag/conditionFlag จาก Response ของ SKU นี้ (ยังไม่ใช้ตัดสินใจ)
+            try:
+                flags = self.get_product_coupon_flags(item)
+                logger.info(f"[coupon-flags] SKU {item}: {flags}")
+            except Exception as ex_flags:
+                logger.debug(f"[coupon-flags] skip: {ex_flags}")
+
             # ปิด Modal ชั่วคราว (ยังไม่เลือก)
             try:
                 agree_btns = self.driver.find_elements(By.CSS_SELECTOR, green_agree_btn_xpath)
@@ -4870,7 +5012,8 @@ class POSPricingReconciler:
             matched_candidates = []
             for cand in cp_candidates:
                 cp_name = cand.get("cp_name", "")
-                is_bypass = str(cp_name).strip().upper() in ["NONE", "BYPASS", "NO_CP", "NO CP", "PASSTHROUGH"]
+                # 'no' ไม่ใช่ชื่อคูปอง จึงนับเป็นชุดไม่มีคูปอง (กันการจับคู่แบบ substring กับคูปองบน SMCO)
+                is_bypass = str(cp_name).strip().upper() in BYPASS_CP_MARKERS or is_clear_all_cp(cp_name)
                 has_oc = is_valid_adjustment(cand.get("oc_amount", "")) or is_auto_adjustment(cand.get("oc_amount", ""))
                 has_dc = is_valid_adjustment(cand.get("dc_amount", "")) or is_auto_adjustment(cand.get("dc_amount", ""))
                 has_cp = bool(cp_name and not is_bypass and str(cp_name).strip() != "")
@@ -5199,6 +5342,11 @@ class POSPricingReconciler:
                     except Exception as err:
                         logger.error(f"Order: {self.bot.cus_order}: smco_set_discount error: {err}")
 
+    def clear_all_cp_on_smco(self, item_no_1indexed: int, sku_key: str) -> bool:
+        """cp_name = 'no': ปลดคูปองและ Auto Top-up ทั้งหมดของ SKU บน SMCO (ใช้ token สมมติที่ไม่ตรงคูปองใด)"""
+        self.app.update_log(f"🧹 cp_name = no: เอาคูปอง/Auto Top-up ทั้งหมดออกจาก SKU: {sku_key}")
+        return self.cp_sonic_blow_process(item_no_1indexed, CLEAR_ALL_SENTINEL)
+
     def apply_candidate_coupons_if_missing(self, item_no_1indexed: int, sku_key: str, cp_name: str) -> bool:
         """ตรวจสอบคูปองที่ถูกเลือกไว้แล้วบนหน้าเว็บ SMCO และเลือกเฉพาะคูปองที่ยังขาดอยู่ตาม cp_name"""
         if not cp_name or str(cp_name).strip().upper() in ["NONE", "BYPASS", "NO_CP", "NO CP", "PASSTHROUGH"]:
@@ -5377,10 +5525,30 @@ class POSPricingReconciler:
                         )
 
                         if not sv_ok:
-                            sugg_info = self.find_suggested_cp_for_discount(
-                                seller_voucher, require_seller_voucher=True, order_date=purchased_date, expected_price=expected_price, sku=sku_key,
-                                actual_price=actual_price
-                            )
+                            # ขั้นที่ 1 (SV ไม่พบบน SMCO): หา CP/DC อย่างเดียว โดยไม่สนใจ SV
+                            # ราคาก่อนหัก SV = ราคาเป้าหมาย + SV, ส่วนลดที่ต้องการ = ราคาปัจจุบัน - ราคาก่อนหัก SV
+                            cp_step_found = False
+                            cp_only_info = None
+                            if sv_status == "NOT_FOUND" and actual_price and seller_voucher > 0:
+                                try:
+                                    pre_sv_target = round(float(expected_price) + float(seller_voucher), 2)
+                                    need_disc = round(float(actual_price) - pre_sv_target, 2)
+                                except Exception:
+                                    need_disc = 0.0
+                                if need_disc > 0:
+                                    cp_only_info = self.find_suggested_cp_for_discount(
+                                        need_disc, require_seller_voucher=False, order_date=purchased_date,
+                                        expected_price=pre_sv_target, sku=sku_key, actual_price=actual_price,
+                                        exclude_seller_voucher=True
+                                    )
+                                    cp_step_found = bool(cp_only_info and cp_only_info.get("suggested_code"))
+                            if cp_step_found:
+                                sugg_info = cp_only_info
+                            else:
+                                sugg_info = self.find_suggested_cp_for_discount(
+                                    seller_voucher, require_seller_voucher=True, order_date=purchased_date, expected_price=expected_price, sku=sku_key,
+                                    actual_price=actual_price
+                                )
                             suggested_cp_code = sugg_info["suggested_code"] if sugg_info else ((sv_chosen.get("code") if sv_chosen else ""))
                             if not sugg_info and sv_chosen:
                                 sv_s_date, sv_e_date = get_coupon_start_and_end_dates(sv_chosen)
@@ -5390,13 +5558,43 @@ class POSPricingReconciler:
                                     "suggested_end_date": sv_e_date,
                                     "suggested_remark": sv_chosen.get("remark") or sv_chosen.get("desc") or ""
                                 }
+                            # เติม DC top-up ที่ติดอยู่บนหน้า POS (รหัสขึ้นต้น DC) เข้าคำแนะนำด้วย
+                            # เพื่อให้ cp_data บันทึกสูตรครบ (Seller Voucher + DC top-up) ไม่ใช่แค่ CP เดียว
+                            if suggested_cp_code:
+                                sugg_codes = str(suggested_cp_code).split()
+                                for tc in (getattr(self, 'last_preselected_smco_coupons', None) or []):
+                                    tc = str(tc).strip()
+                                    if tc.upper().startswith("DC") and tc not in sugg_codes:
+                                        sugg_codes.append(tc)
+                                suggested_cp_code = " ".join(sugg_codes)
+                                if sugg_info:
+                                    sugg_info["suggested_code"] = suggested_cp_code
+                            # คำนวณ OC ที่ควรใส่: (ราคาเป้าหมาย + SV) - ราคาก่อนใส่ SV (ราคานี้รวม DC top-up ที่ติดอยู่แล้ว)
+                            # บันทึกเป็นคำแนะนำเท่านั้น ไม่ใส่ OC จริงในรอบนี้
+                            if sv_status == "UNCONFIGURED" and actual_price and seller_voucher > 0:
+                                try:
+                                    s_oc_val = round(float(expected_price) + float(seller_voucher) - float(actual_price), 2)
+                                except Exception:
+                                    s_oc_val = 0.0
+                                if s_oc_val > 0:
+                                    if sugg_info is None:
+                                        sugg_info = {}
+                                    sugg_info["suggested_oc_amount"] = f"{s_oc_val:g}"
+                                    self.app.update_log(
+                                        f"🧮 คำนวณ OC แนะนำสำหรับ SKU: {sku_key} = {expected_price:,.2f} + SV {seller_voucher:,.2f} - ราคาก่อนใส่ SV {actual_price:,.2f} = {s_oc_val:g} บาท"
+                                    )
                             has_entry = len(cp_candidates) > 0
                             self._record_missing_cp_with_dates(sku_key, expected_price, suggested_cp_code, sugg_info, order_date=purchased_date)
 
-                            if sv_status == "NOT_FOUND":
+                            if sv_status == "NOT_FOUND" and cp_step_found:
+                                log_msg = (
+                                    f"❌ มี CP/DC [{suggested_cp_code}] ที่ทำให้ราคาก่อนหัก SV ตรงเป้า แต่ไม่มี Seller Voucher "
+                                    f"({seller_voucher:,.2f} บาท) บน SMCO สำหรับ SKU: {sku_key} -> ยกเลิก/ข้ามออเดอร์ทันที"
+                                )
+                            elif sv_status == "NOT_FOUND":
                                 log_msg = (
                                     f"❌ มี Seller Voucher ({seller_voucher:,.2f} บาท) แต่ไม่พบคูปอง Seller Voucher "
-                                    f"ที่มีมูลค่าส่วนลดตรงกันบน SMCO สำหรับ SKU: {sku_key} -> ยกเลิก/ข้ามออเดอร์ทันที"
+                                    f"ที่มีมูลค่าส่วนลดตรงกันบน SMCO และไม่พบ CP/DC ที่ทำให้ราคาตรงเป้า สำหรับ SKU: {sku_key} -> ยกเลิก/ข้ามออเดอร์ทันที"
                                 )
                             elif sv_status == "UNCONFIGURED":
                                 log_msg = (
@@ -5453,11 +5651,18 @@ class POSPricingReconciler:
                         if cp_candidates:
                             for cand in cp_candidates:
                                 cp_signal = str(cand.get("cp_name", "")).strip().upper()
-                                if cp_signal in ["NONE", "BYPASS", "NO_CP", "NO CP", "PASSTHROUGH"]:
+                                cand_has_oc = is_valid_adjustment(cand.get("oc_amount", "")) or is_auto_adjustment(cand.get("oc_amount", ""))
+                                if is_clear_all_cp(cand.get("cp_name")):
+                                    # no = เอาคูปอง/Auto Top-up ออกทั้งหมดบน SMCO แล้วข้ามการปรับราคาขึ้น
+                                    self.clear_all_cp_on_smco(item_no_1indexed, sku_key)
+                                    bypassed = True
+                                    break
+                                elif cp_signal in BYPASS_CP_MARKERS and not cand_has_oc:
                                     self.app.update_log(f"⏩ ข้ามการปรับราคาสำหรับ SKU: {sku_key} (กำหนดเป็น {cand.get('cp_name')})")
                                     bypassed = True
                                     break
-                                elif is_valid_adjustment(cand.get("oc_amount", "")) or is_auto_adjustment(cand.get("oc_amount", "")):
+                                elif cand_has_oc:
+                                    # NONE + oc_amount ต้องปรับ OC ของแถวตามค่าที่ระบุ (ไม่ถูกข้าม)
                                     oc_amount_to_apply = str(cand.get("oc_amount", "")).strip()
                                     matched_cand = cand
                                     self.app.update_log(f"⚡ ปรับราคาขึ้น (Overcharge) จากข้อมูลแคมเปญ: {oc_amount_to_apply} บาท")
@@ -5657,7 +5862,7 @@ class POSPricingReconciler:
                             dc_amount_str = chosen_cand.get("dc_amount", "")
                             is_bypass_signal = str(cp_name).strip().upper() in ["NONE", "BYPASS", "NO_CP", "NO CP", "PASSTHROUGH"]
 
-                            if is_bypass_signal:
+                            if is_bypass_signal and not has_oc_dc_adjustment(oc_amount_str, dc_amount_str):
                                 self.app.update_log(f"⏩ ข้ามการปรับราคาสำหรับ SKU: {sku_key} (กำหนดเป็น {cp_name})")
                                 continue
 
@@ -5777,6 +5982,10 @@ class POSPricingReconciler:
                                 c_cp = str(cand.get("cp_name", "") or "").strip()
                                 c_oc = str(cand.get("oc_amount", "") or "").strip()
                                 c_dc = str(cand.get("dc_amount", "") or "").strip()
+                                # DC ของ pattern ที่มี DC ต้องเท่ากับส่วนต่างของออเดอร์นี้ (ราคาจริง − expected)
+                                # ไม่คัดลอกค่า DC ของแถวอื่นที่ราคาเดียวกัน เพราะออเดอร์ราคาอื่นของ SKU เดียวกันจะได้ DC ผิด
+                                if c_dc and isinstance(actual_price, (int, float)) and float(actual_price) - float(expected_price) > 0.05:
+                                    c_dc = f"{round(float(actual_price) - float(expected_price), 2):g}"
                                 c_src = cand.get("source", "")
                                 cand_sugg_info = sugg_info if (sugg_info and sugg_info.get("suggested_code") == c_cp) else None
                                 cand_rem = cand.get("remark", "")
@@ -5784,11 +5993,9 @@ class POSPricingReconciler:
                                 cand_end = cand.get("end_date") or cand.get("usage_end_date") or cand.get("suggested_usage_end_date")
 
                                 # คำนวณราคาจริงของ Pattern นี้ เพื่อไม่ให้ลงราคา sale_price ผิด (ป้องกัน Bug บันทึกเนียนราคาผิด)
-                                cand_net = calc_candidate_net_price(cand)
+                                # sale_price ของ cp_data ต้องเป็น expected ของ SKU เสมอ (ไม่ใช่ราคาที่คำนวณจาก candidate
+                                # หรือราคาจริงของออเดอร์) มิฉะนั้น suggest จะถูกบันทึกลงแถวราคาอื่นของ SKU เดียวกัน
                                 target_rec_price = float(expected_price)
-                                if cand_net is not None and abs(cand_net - float(expected_price)) > 0.05:
-                                    # หากสูตรนี้คำนวณแล้วได้ราคาต่างจาก expected_price จริง ให้บันทึกตามราคาคำนวณจริงของมัน
-                                    target_rec_price = cand_net
 
                                 resolved_rem, resolved_start, resolved_end = self.resolve_multi_coupon_info(
                                     c_cp,
@@ -5962,7 +6169,7 @@ class POSPricingReconciler:
                             cp_name = chosen_cand.get("cp_name", "")
                             is_bypass_signal = str(cp_name).strip().upper() in ["NONE", "BYPASS", "NO_CP", "NO CP", "PASSTHROUGH"]
 
-                            if is_bypass_signal:
+                            if is_bypass_signal and not has_oc_dc_adjustment(chosen_cand.get("oc_amount"), chosen_cand.get("dc_amount")):
                                 self.app.update_log(f"⏩ ข้ามการปรับราคาสำหรับ SKU: {sku_key} (กำหนดเป็น {cp_name})")
                                 continue
 
@@ -6003,11 +6210,20 @@ class POSPricingReconciler:
         cp_name = str(chosen_cand.get("cp_name", "") or "").strip()
         oc_amount_str = str(chosen_cand.get("oc_amount", "") or "").strip()
         dc_amount_str = str(chosen_cand.get("dc_amount", "") or "").strip()
-        is_bypass_signal = cp_name.upper() in ["NONE", "BYPASS", "NO_CP", "NO CP", "PASSTHROUGH"]
+        if is_clear_all_cp(cp_name):
+            # no = เอาคูปองออกทั้งหมดบน SMCO แล้วไม่ปรับ DC/OC ของแถว
+            self.clear_all_cp_on_smco(item_no_1indexed, sku_key)
+            self.app.update_log(f"⏩ cp_name = no: ไม่ปรับ DC/OC ของแถวสำหรับ SKU: {sku_key}")
+            return True
+
+        is_bypass_signal = cp_name.upper() in BYPASS_CP_MARKERS
 
         if is_bypass_signal:
-            self.app.update_log(f"⏩ ข้ามการปรับราคาสำหรับ SKU: {sku_key} (กำหนดเป็น {cp_name})")
-            return True
+            # NONE/BYPASS หมายถึงไม่เลือกคูปอง แต่ถ้าแถวยังมี OC/DC ต้องปรับราคาตามยอดนั้น
+            if not has_oc_dc_adjustment(oc_amount_str, dc_amount_str):
+                self.app.update_log(f"⏩ ข้ามการปรับราคาสำหรับ SKU: {sku_key} (กำหนดเป็น {cp_name})")
+                return True
+            self.app.update_log(f"⏩ ไม่เลือกคูปอง ({cp_name}) แต่ปรับราคาตาม OC/DC ของแถวสำหรับ SKU: {sku_key}")
 
         has_valid_cp = bool(cp_name and not is_bypass_signal)
         is_auto_oc = is_auto_adjustment(oc_amount_str)
@@ -6214,7 +6430,7 @@ class POSPricingReconciler:
                             if 'last_updated' in df_excel.columns:
                                 df_excel.loc[idx, 'last_updated'] = now_str
                             break
-                    df_excel.to_excel(excel_path, index=False)
+                    _write_first_sheet_keep_others(excel_path, df_excel)
                     format_cp_excel(excel_path)
 
                 if os.path.exists(excel_path):
