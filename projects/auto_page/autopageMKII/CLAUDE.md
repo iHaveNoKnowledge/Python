@@ -64,7 +64,7 @@ python -m unittest discover -s projects/auto_page/autopageMKII/tests -p "test_*.
 
 **Threads:** The Tk main thread must stay free. Bot work runs on background `threading.Thread`s started from `MyApp` (search for `threading.Thread(`). Anything that touches Tk widgets from a worker has to go back through the main loop. A blocked Tk thread is the usual cause of "driver not reachable" in the e2e tooling.
 
-**Semi-auto by design:** the bot deliberately pauses in `while` loops and waits for the operator (barcode scan of SKUs, price/coupon adjustment, finish with F2). Do not "optimize" these waits away without checking the workflow in `README_autopage_MKII.md`.
+**Semi-auto by design:** the bot deliberately pauses in `while` loops and waits for the operator (barcode scan of SKUs, price/coupon adjustment, finish with F2). Do not "optimize" these waits away without checking the workflow in `docs/legacy/README_autopage_MKII.md`.
 
 **Safety-critical areas** (read the matching section of `CHANGELOG.md` section 2 first): order-state isolation between orders (`test_order_leak_guard.py`), SKU format and parsing, tax/customer name rules, and printing subprocesses.
 
