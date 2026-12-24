@@ -603,7 +603,7 @@ class TestSellerVoucherPricing(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(status, "APPLIED")
         self.assertEqual(chosen["code"], "CP2609100001")
-        reconciler.cp_sonic_blow_process.assert_called_once_with(1, "CP2609100001")
+        reconciler.cp_sonic_blow_process.assert_called_once_with(1, "CP2609070007 CP2609070008 CP2609100001")
 
     def test_find_and_apply_seller_voucher_multi_falls_back_to_latest(self):
         """ทดสอบกรณีบน SMCO มี Seller Voucher 500 บาท 2 ตัว แต่ใน cp_candidates ไม่ได้ระบุตัวใดเลย -> เลือกรหัสที่ใหม่กว่าเมื่อ require_candidate_match=False"""

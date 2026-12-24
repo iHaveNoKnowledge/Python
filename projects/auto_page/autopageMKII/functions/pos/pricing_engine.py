@@ -5128,6 +5128,7 @@ class POSPricingReconciler:
 
             # ตรวจสอบว่าใน cp_candidates มีการระบุคูปองตัวใดตัวหนึ่งใน matching_sv ไว้แล้วหรือไม่
             chosen = None
+            codes_to_press = ""
             if cp_candidates:
                 for cand in cp_candidates:
                     cp_str = str(cand.get("cp_name", "")).upper()
@@ -5135,6 +5136,10 @@ class POSPricingReconciler:
                     for sv in matching_sv:
                         if sv.get("code", "").upper() in cand_tokens:
                             chosen = sv
+                            # แถวเดียวใน cp_data = สูตรชัดเจน กดทั้งชุดเพื่อไม่ให้ top-up ในสูตรถูกปลดแล้วต้องกดกลับ
+                            # หลายแถว = ยังไม่รู้ว่าใช้แถวไหน จึงกดเฉพาะ SV แล้วให้ Phase 2 ตัดสินตามเดิม
+                            if len(cp_candidates) == 1:
+                                codes_to_press = " ".join(cand_tokens)
                             print(f"[find_and_apply_seller_voucher_on_smco] Matched Seller Voucher from cp_candidates: {chosen['code']}")
                             break
                     if chosen:
@@ -5151,7 +5156,7 @@ class POSPricingReconciler:
                     print(f"[find_and_apply_seller_voucher_on_smco] Multiple matching vouchers ({[m['code'] for m in matching_sv]}), auto-selecting newest: {chosen['code']}")
 
             cp_code = chosen.get("code", "")
-            ok = self.cp_sonic_blow_process(item_no, cp_code)
+            ok = self.cp_sonic_blow_process(item_no, codes_to_press or cp_code)
             if ok:
                 return True, "APPLIED", chosen
             else:
