@@ -186,6 +186,9 @@ class TestOrderLeakGuard:
         mock_qty_1 = MagicMock(text='1')
         mock_sku_2 = MagicMock(text='MNL-002276')  # Leftover!
         mock_qty_2 = MagicMock(text='1')
+        # verify_item_qty reads textContent first, so set it to the same values as .text
+        for m in (mock_sku_1, mock_qty_1, mock_sku_2, mock_qty_2):
+            m.get_attribute.return_value = m.text
 
         mock_driver.find_elements.side_effect = [
             [mock_sku_1, mock_sku_2],  # XPATH_SKU_TEXTS

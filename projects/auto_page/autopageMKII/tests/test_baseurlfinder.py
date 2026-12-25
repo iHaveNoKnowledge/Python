@@ -21,41 +21,34 @@ def sample_ips():
     }
 
 
-@pytest.fixture
-def mock_json_file(sample_ips):
-    """Mock JSON file content"""
+@pytest.fixture(autouse=True)
+def ips_env(monkeypatch, sample_ips):
+    """BaseUrlFinder reads its IP list from the IPS environment variable (JSON)."""
     import json
-    return json.dumps(sample_ips)
+    monkeypatch.setenv("IPS", json.dumps(sample_ips))
 
 
 class TestBaseUrlFinder:
     """Test suite for BaseUrlFinder class"""
 
     # ===== Test Initialization =====
-    def test_init_with_valid_json(self, mock_json_file):
-        """Test initialization with valid JSON file"""
-        with patch("builtins.open", mock_open(read_data=mock_json_file)):
-            finder = BaseUrlFinder("./json/urls.json")
-            assert finder.ips_json == {
-                "ip1": "http://115.31.167.28:8080",
-                "ip2": "http://192.168.0.11:8080"
-            }
+    def test_init_with_valid_env(self, sample_ips):
+        """IPS holds valid JSON: it becomes ips_json"""
+        finder = BaseUrlFinder()
+        assert finder.ips_json == sample_ips
 
-    def test_init_with_missing_file(self, capsys):
-        """Test initialization when JSON file is missing"""
-        with patch("builtins.open", side_effect=FileNotFoundError):
-            finder = BaseUrlFinder("./nonexistent.json")
-            assert finder.ips_json == {}
-            captured = capsys.readouterr()
-            assert "was not found" in captured.out
+    def test_init_with_missing_env(self, monkeypatch):
+        """IPS is not set: the constructor raises"""
+        monkeypatch.delenv("IPS", raising=False)
+        with pytest.raises(TypeError):
+            BaseUrlFinder()
 
-    def test_init_with_invalid_json(self, capsys):
-        """Test initialization with invalid JSON content"""
-        with patch("builtins.open", mock_open(read_data="invalid json{")):
-            finder = BaseUrlFinder("./json/urls.json")
-            assert finder.ips_json == {}
-            captured = capsys.readouterr()
-            assert "Failed to decode JSON" in captured.out
+    def test_init_with_invalid_json(self, monkeypatch):
+        """IPS holds invalid JSON: the constructor raises"""
+        import json
+        monkeypatch.setenv("IPS", "invalid json{")
+        with pytest.raises(json.JSONDecodeError):
+            BaseUrlFinder()
 
     # ===== Test check_available_ip =====
     @patch("functions.BaseUrlFinder.BaseUrlFinder.requests.get")
